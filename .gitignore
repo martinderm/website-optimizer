@@ -14,3 +14,7 @@ reports/
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Harness layer (generated locally: session lock, skill junctions, declaration).
+# Lane worktrees are created from this tree and must be able to gitignore it.
+.agents/
