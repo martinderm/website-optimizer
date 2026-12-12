@@ -7,8 +7,10 @@ applies_to: [website-optimizer]
 references:
   - https://llmstxt.org/
   - https://developer.mozilla.org/en-US/docs/Web/HTML/Element/link#rel
-last_verified: 2026-10-15
-review_due: 2027-01-15
+  - https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/
+  - https://developers.cloudflare.com/ai-crawl-control/reference/bots/
+last_verified: 2026-12-12
+review_due: 2027-03-12
 ---
 
 # AI and LLM visibility
@@ -92,6 +94,55 @@ one file.
 - Decide per site, record the decision in the site's reference file, and do not
   set and forget it.
 
+### The edge is a second gate: Cloudflare
+
+`robots.txt` states intent; it does not enforce it. On a domain proxied through
+Cloudflare, the dashboard's AI crawler policies decide what actually reaches the
+origin, and a site can welcome AI crawlers in `robots.txt` while the edge blocks
+them — invisible in origin logs, because the request never arrives.
+
+Cloudflare no longer exposes this as one "Block AI bots" toggle. The current
+model is three behaviour policies — **Search** (indexing for later answers),
+**Agent** (fetching in real time on a person's behalf) and **Training** (content
+taken to train or fine-tune a model, including mixed-purpose crawlers) — each
+set to Block, Block on pages with ads, Allow, or, for Training, Disallow via
+`robots.txt`. The legacy toggle is deprecated in favour of these policies.
+
+The starting point for a public site that wants to be found and cited:
+
+| Behaviour | Policy | Bots (examples) |
+|---|---|---|
+| Search | Allow | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `Applebot` — and, separately, the classic `Googlebot`/`Bingbot` |
+| Agent | Allow | `ChatGPT-User`, `Claude-User`, `Perplexity-User`, `MistralAI-User`, `Meta-ExternalFetcher`, `DuckAssistBot` |
+| Training | Disallow / Block | `GPTBot`, `ClaudeBot`, `CCBot`, `Meta-ExternalAgent`, `Amazonbot`, `Bytespider`, `Google-CloudVertexBot` |
+
+Two distinctions matter. First, the Agent bots are the assistants that read a
+page when a person hands them the link; blocking them removes live citation even
+when Search is allowed. Second, some training controls exist only as
+`robots.txt` tokens with no user-agent of their own (`Google-Extended`,
+`Applebot-Extended`) — they are governed in `robots.txt`, not at the edge, and
+blocking `Google-Extended` does not block `Googlebot` or Google's search
+surfaces.
+
+Blanket-opening the edge (legacy toggle off) is not the same as an allowlist: it
+also admits the training crawlers above and unverified bots with similar
+fingerprints. Allow training bots only individually, deliberately, and recorded
+— that is a legal and commercial decision about training use, the same decision
+the `robots.txt` rules above describe.
+
+Do not copy a bot list into a site record and forget it. Cloudflare's bot
+reference and Radar directory are the living lists; category assignments move
+(a bot can be reclassified between Search, Agent and Training). Link to them
+rather than restating them.
+
+**Not measured by** `crawler-files`. That capability reads `robots.txt`,
+`sitemap.xml` and `llms.txt`; it cannot prove a dashboard setting, and a fetch
+made with this tool's own user-agent says nothing about how the edge treats
+`GPTBot`. Verify the edge policy in Cloudflare's AI Crawl Control / Security
+Events (blocked requests for the allowed categories are the tell), and hand the
+change itself to the hosting skill — this skill advises, it does not configure
+Cloudflare.
+
 ## Writing content that extracts well
 
 This is the durable part, and it holds regardless of any AI surface.
@@ -172,6 +223,7 @@ content the page does not show is a violation.
 - [ ] `## Optional` holds only genuinely secondary resources
 - [ ] Links match the current live domain; no staging URLs
 - [ ] AI crawler policy decided and recorded for the site
+- [ ] Where the domain sits behind Cloudflare: edge Search/Agent/Training policy matches the `robots.txt` intent (Search/Agent allow, Training disallow unless explicitly opted in), verified in AI Crawl Control / Security Events
 - [ ] Key answers in the first paragraph after their heading
 - [ ] Headings state questions or actions
 - [ ] Passages self-contained and quotable
