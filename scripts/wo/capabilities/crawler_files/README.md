@@ -49,8 +49,9 @@ children. It renders no pages and needs no browser.
 requested once as the audit's own user-agent and once per configured AI crawler
 (default: `GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`,
 `Claude-User`, `Claude-SearchBot`). The sitemap is requested under every
-`Sitemap:` URL the site names and under the one the audit actually read; each
-finding names the URL. A 401, 402 or 403 is `access.blocked`, not
+`Sitemap:` URL the site names and under the one the audit actually read; if the
+site names none and none was read, the conventional `/sitemap.xml` is the probe
+target. Each finding names the URL. A 401, 402 or 403 is `access.blocked`, not
 `*.missing`: the file may be there, and a missing finding would send the reader
 to the build while the edge is the cause. Where the body names a Cloudflare
 error code, the finding carries it; 1010 is Browser Integrity Check.
@@ -64,9 +65,12 @@ GPTBot = "GPTBot/9.9"                       # only if an operator changed it
 
 Only refusals are kept. A 404 to the audit's own request is still `*.missing`;
 a 404 or 200 seen only by a probed crawler does not change what the audit could
-read. A timeout says nothing about policy. The probe shows how the edge treats
-the user-agent string; it does not use a crawler operator's verified IPs, and
-it cannot prove a dashboard setting.
+read. A non-404 own failure — timeout, TLS error, 5xx, 429 — is also still
+reported as `*.missing` today: there is no separate "could not read" rule yet.
+A timeout says nothing about policy, so treat that finding as "not verified",
+not as proof of absence. The probe shows how the edge treats the user-agent
+string; it does not use a crawler operator's verified IPs, and it cannot prove a
+dashboard setting.
 
 ## Content-Signal
 

@@ -10,7 +10,7 @@ revision: cd408f40da2bbae49bbac53873f555ed89839942
 
 # Qualität
 
-312 Tests, Standardbibliothek `unittest`, kein Runner nötig.
+313 Tests, Standardbibliothek `unittest`, kein Runner nötig.
 
 ## Why this shape
 Der Authoring Guide verbietet pip-Abhängigkeiten; ein Test-Runner wie pytest wäre
