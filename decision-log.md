@@ -1771,9 +1771,10 @@ in the reference; no rule is added in this change.
 **Support level:** observed
 
 **Decision:** `crawler-files` gains two rules. `access.blocked` (critical, live
-only) requests `robots.txt`, the sitemap and `llms.txt` once with the audit's
-own user-agent and once per configured AI crawler; a 401, 402 or 403 becomes its
-own finding, never `*.missing`, and a Cloudflare four-digit code in the body is
+only) requests `robots.txt`, `llms.txt` and the sitemap URLs the site names
+(plus the one D37's fallback read when that differs) once with the audit's own
+user-agent and once per configured AI crawler; a 401, 402 or 403 becomes its own
+finding, never `*.missing`, and a Cloudflare four-digit code in the body is
 named (1010 is Browser Integrity Check). `robots.content_signal_conflict`
 (warning, both sources) compares a declared `Content-Signal` with the default
 policy `search=yes, ai-train=no`; a missing declaration is not a finding.
@@ -1792,6 +1793,15 @@ Fight Mode or Browser Integrity Check. The first live run against the site that
 prompted D62 answered 200 for `robots.txt` and 403 for `sitemap.xml` and
 `llms.txt` to `GPTBot`, `ClaudeBot`, `CCBot` and `PerplexityBot`; before this
 change that read as two `*.missing` warnings and no refusal at all.
+
+**Why the sitemap probe is keyed to named URLs.** The site names its sitemap in
+robots.txt; the known-name fallback of D37 only supplies coverage when the site
+names none or the named one cannot be read. Treating *any* refused known name as
+"the sitemap" invents a refusal for a file the site never had, and suppressing
+`sitemap.missing` on it hides the real absence. The rule therefore probes every
+`Sitemap:` URL and the one the audit actually read, reports one finding per URL,
+and uses the URL as the subject. An unrelated `/wp-sitemap.xml` that a WAF
+refuses is not the site's sitemap.
 
 **Why the probe repeats the request per agent.** A single user-agent cannot
 distinguish an edge policy from an origin answer. A 403 that only a training
@@ -1815,6 +1825,8 @@ that crawler and can reverse the default on its own.
 
 **What it cannot prove.** A dashboard setting. The response does not name the
 Cloudflare rule, and a fetch with a crawler's user-agent from this machine says
-nothing about how the same edge treats the operator's verified IPs. The finding
-message says so; the reference says where to confirm it. Rendering, indexing and
-crawler obedience remain outside this capability, as before.
+nothing about how the same edge treats the operator's verified IPs. Only
+refusals are kept: a 404 or 200 seen only by a probed crawler is not analysed,
+so it cannot turn the audit's own 404 into content. The finding message says so;
+the reference says where to confirm it. Rendering, indexing and crawler
+obedience remain outside this capability, as before.
