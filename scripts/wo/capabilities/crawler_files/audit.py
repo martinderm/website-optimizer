@@ -13,10 +13,15 @@ capabilities (D33) — here applied to the three documents rather than to the pa
 
 **Two rules need a build and drop out of a live run**, exactly as
 `icon.file_missing` does in `images`: whether a *built page* is missing from the
-sitemap, and whether a *sitemap URL* is served, are answers about the build. A
-live run is still worth making — a `Disallow: /` is worth finding on any site —
-so unlike `links` this capability does not refuse; it reports less and says which
-rules it ran.
+sitemap, and whether a *sitemap URL* is served, are answers about the build. In
+exchange, one rule needs a server and drops out of a static run: a file in a
+build cannot refuse anyone. A live run asks for each document as the audit's own
+user-agent and as the configured AI crawlers, and reports a 401/402/403 as
+`access.blocked` instead of turning it into `*.missing`. It also reads
+`Content-Signal` from robots.txt and reports a declaration that contradicts the
+site policy (D63). A live run is still worth making — a `Disallow: /` is worth
+finding on any site — so unlike `links` this capability does not refuse; it
+reports less and says which rules it ran.
 
 **No coverage claim is made from a sitemap that could not be read.** A sitemap
 that fails to parse, or that a soft 404 answered with an HTML page, would make
@@ -27,6 +32,7 @@ was not read, and a separate rule reports the sitemap itself.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -57,11 +63,63 @@ ASSET_PREFIXES = (
 # nothing.
 STATIC_ONLY = ("sitemap.absent_page", "sitemap.unsupported_url")
 
+# Rules that answer a question about the server. A file in a build cannot refuse
+# anyone, so a static run does not claim to have checked it (D63).
+LIVE_ONLY = ("access.blocked",)
+
+# Statuses that mean "you may not have this", as opposed to "this is not here"
+# or "try later". 402 is what Cloudflare's pay-per-crawl and its configurable
+# AI block answer; it refuses the same way 403 does.
+REFUSED = (401, 402, 403)
+
+# The crawlers a live run impersonates, by behaviour, and the user-agent each
+# sends. Taken from the categories in `references/sources.md` (Cloudflare's bot
+# reference): every default member of a category is one the default policy in
+# `references/llm-visibility.md` says must receive these three files. The
+# strings are the operators' published ones; the edge matches on the token
+# (`GPTBot`, `ClaudeBot`, ...), so a newer version number changes nothing.
+AI_AGENTS: dict[str, tuple[str, str]] = {
+    "GPTBot": ("training", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot"),
+    "ClaudeBot": ("training", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)"),
+    "CCBot": ("training", "CCBot/2.0 (https://commoncrawl.org/faq/)"),
+    "Meta-ExternalAgent": ("training", "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)"),
+    "Amazonbot": ("training", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)"),
+    "Bytespider": ("training", "Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)"),
+    "OAI-SearchBot": ("search", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot"),
+    "Claude-SearchBot": ("search", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-SearchBot/1.0; +https://www.anthropic.com)"),
+    "PerplexityBot": ("search", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)"),
+    "ChatGPT-User": ("agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot"),
+    "Claude-User": ("agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Claude-User/1.0; +Claude-User@anthropic.com)"),
+    "Perplexity-User": ("agent", "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)"),
+}
+
+# The default probe set: every member of the three behaviours that the default
+# policy in `references/llm-visibility.md` names first, so one run shows whether
+# the edge distinguishes Training from Search from Agent. A site that wants the
+# rest of the table names them in `[crawler_files] agents`.
+DEFAULT_AGENTS: tuple[str, ...] = (
+    "GPTBot", "ClaudeBot", "PerplexityBot", "CCBot",
+    "OAI-SearchBot", "Claude-User", "Claude-SearchBot",
+)
+
+# The audit's own identity, the first requester for every file.
+OWN_AGENT = "website-optimizer"
+
+# The site policy this audit compares a declared Content-Signal against. It is
+# the default from `references/llm-visibility.md`: search and agent access
+# allowed, training refused by declaration. A site with a recorded different
+# decision will see this finding and can accept it; the tool cannot read the
+# site's reference file.
+CONTENT_SIGNAL_POLICY: dict[str, str] = {"search": "yes", "ai-train": "no"}
+
+FILES = ("robots.txt", "sitemap", "llms.txt")
+
 CHECKS: tuple[str, ...] = (
     "robots.missing",
     "robots.blocks_site",
     "robots.blocks_asset",
     "robots.sitemap_missing",
+    "robots.content_signal_conflict",
     "sitemap.missing",
     "sitemap.unreadable",
     "sitemap.empty",
@@ -69,6 +127,7 @@ CHECKS: tuple[str, ...] = (
     "sitemap.unsupported_url",
     "llms.missing",
     "llms.empty",
+    "access.blocked",
 )
 
 
@@ -80,15 +139,16 @@ def _finding(rule_id, severity, message, observed, expected, subject, location):
     }
 
 
-def checks_for(has_build: bool) -> tuple[str, ...]:
+def checks_for(has_build: bool, probed: bool = False) -> tuple[str, ...]:
     """The rules that can run against the chosen source.
 
-    Derived from the same predicate that gates the rules themselves, so
-    `rules_run` cannot describe a rule set the run did not have.
+    Derived from the same predicates that gate the rules themselves, so
+    `rules_run` cannot describe a rule set the run did not have. `probed` is
+    whether the files were requested from a server, which is the only way one
+    can be refused.
     """
-    if has_build:
-        return CHECKS
-    return tuple(check for check in CHECKS if check not in STATIC_ONLY)
+    skipped = (() if has_build else STATIC_ONLY) + (() if probed else LIVE_ONLY)
+    return tuple(check for check in CHECKS if check not in skipped)
 
 
 # --- robots.txt ------------------------------------------------------------
@@ -134,6 +194,68 @@ def sitemap_directives(text: str) -> list[str]:
             if value:
                 found.append(value)
     return found
+
+
+def content_signals(text: str) -> list[tuple[list[str], dict[str, str]]]:
+    """The `Content-Signal` declarations, with the user-agents they apply to.
+
+    A signal is scoped like a rule: under `User-agent: *` it is the site's
+    default, under a named crawler it overrides that crawler's. The directive is
+    younger than robots.txt itself and has its own comma-separated grammar, so
+    it is parsed separately instead of teaching `groups()` a field whose value
+    is not a path.
+    """
+    parsed: list[tuple[list[str], dict[str, str]]] = []
+    agents: list[str] = []
+    signals: dict[str, str] = {}
+
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, _, value = line.partition(":")
+        field = field.strip().lower()
+        if field == "user-agent":
+            # A group that declared signals and is followed by a new user-agent
+            # is complete. Without this reset the next group's signal would be
+            # attributed to the previous group's agents as well.
+            if signals:
+                parsed.append((agents, signals))
+                agents, signals = [], {}
+            agents.append(value.strip().lower())
+        elif field == "content-signal":
+            for part in value.split(","):
+                name, separator, declared = part.partition("=")
+                if not separator:
+                    continue
+                name = name.strip().lower()
+                declared = declared.strip().lower()
+                if name and declared:
+                    signals[name] = declared
+
+    if agents and signals:
+        parsed.append((agents, signals))
+    return parsed
+
+
+def content_signal_conflicts(
+        text: str, policy: dict[str, str] | None = None,
+) -> list[tuple[list[str], str, str, str]]:
+    """Declarations that contradict the policy, as (agents, name, got, expected).
+
+    Only a declaration can contradict: a robots.txt without `Content-Signal`
+    grants and restricts nothing, and is not reported. The policy's own
+    `search=yes, ai-train=no` is therefore not required here; it is what a
+    declared value is measured against.
+    """
+    expected = policy or CONTENT_SIGNAL_POLICY
+    conflicts: list[tuple[list[str], str, str, str]] = []
+    for agents, signals in content_signals(text):
+        for name, wanted in expected.items():
+            declared = signals.get(name)
+            if declared is not None and declared != wanted:
+                conflicts.append((agents, name, declared, wanted))
+    return conflicts
 
 
 def locks_out_everyone(text: str) -> bool:
@@ -237,19 +359,60 @@ def read_sitemap(text: str, read_url: Callable[[str], str | None] | None,
 def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
                   read_url: Callable[[str], str | None] | None = None,
                   pages: list | None = None, served: set[str] | None = None,
-                  host: str = "") -> dict[str, Any]:
+                  host: str = "",
+                  access: dict[str, list[dict]] | None = None) -> dict[str, Any]:
     """Run every rule over the three documents.
 
     `pages` and `served` are the build's answers; pass `None` for either when
     there is no build, and the two rules that need one stay silent rather than
     guessing.
+
+    `access` is the server's answer: for each of `FILES`, the requests that were
+    refused, each `{"agent", "category", "status", "detail"}`. `None` means the
+    files were not requested from a server and `access.blocked` did not run. A
+    file the audit's own request was refused is reported as blocked, not as
+    missing: it may well be there, and saying it is absent sends the reader to
+    the build when the cause is the edge.
     """
     findings: list[dict] = []
 
     has_build = pages is not None and served is not None
+    probed = access is not None
+    refusals = access or {}
+    own_refused = {name for name in FILES
+                   if any(r["agent"] == OWN_AGENT and r["category"] == "audit"
+                          for r in refusals.get(name, []))}
+
+    # --- access
+    for name in FILES:
+        refused = refusals.get(name, [])
+        if not refused:
+            continue
+        observed = "; ".join(
+            f"{r['agent']} ({r['category']}): {r['status']}"
+            + (f" {r['detail']}" if r.get("detail") else "")
+            for r in refused)
+        file_label = "the sitemap" if name == "sitemap" else name
+        findings.append(_finding(
+            "access.blocked", CRITICAL,
+            f"{file_label} is refused to {len(refused)} requester(s): {observed}. "
+            f"robots.txt states what is allowed, the sitemap lists what is there, "
+            f"and llms.txt is the entry point for assistants; a crawler refused one "
+            f"cannot read that answer, and a training crawler refused robots.txt "
+            f"cannot read the Disallow meant for it. "
+            f"The default is 200 for every crawler (llm-visibility.md); a refusal "
+            f"here is usually an edge setting — AI Crawl Control, Bot Preference "
+            f"Sync, Bot Fight Mode, Browser Integrity Check (1010) — not the origin. "
+            f"A request sent with "
+            f"a crawler's user-agent from this machine shows how the edge treats "
+            f"that user-agent, not how it treats the operator's verified IPs.",
+            observed, "200 for every crawler",
+            name if name != "sitemap" else "sitemap.xml", "edge / server"))
 
     # --- robots.txt
-    if robots is None:
+    if robots is None and "robots.txt" in own_refused:
+        pass  # refused, not absent: reported as access.blocked above
+    elif robots is None:
         findings.append(_finding(
             "robots.missing", WARNING,
             "No robots.txt. Nothing is blocked by it, and nothing is guided by it "
@@ -278,13 +441,31 @@ def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
                 "indexing win there is: it is how a crawler finds the sitemap "
                 "without anyone submitting it.",
                 0, ">= 1 Sitemap: line", "robots.txt", "robots.txt"))
+        for agents, name, declared, expected in content_signal_conflicts(robots):
+            who = ", ".join(agents) or "(no user-agent line)"
+            detail = {
+                "ai-train": "That grants AI training; the default policy refuses "
+                            "training and reserves that decision for a recorded "
+                            "per-site exception.",
+                "search": "That denies search indexing; the default policy allows "
+                          "search, and a site that cannot be searched cannot be "
+                          "cited.",
+            }.get(name, "")
+            findings.append(_finding(
+                "robots.content_signal_conflict", WARNING,
+                f"robots.txt declares Content-Signal `{name}={declared}` for {who}, "
+                f"which contradicts the default policy `{name}={expected}`. {detail}",
+                f"{who}: {name}={declared}", f"Content-Signal: {name}={expected}",
+                "robots.txt", "robots.txt > Content-Signal"))
 
     # --- sitemap
     found = sitemap is not None
     sitemap_urls: list[str] = []
     problem: str | None = None
     unread = 0
-    if sitemap is None:
+    if sitemap is None and "sitemap" in own_refused:
+        pass  # refused, not absent
+    elif sitemap is None:
         findings.append(_finding(
             "sitemap.missing", WARNING,
             "No XML sitemap. Crawling still happens through links, but a sitemap is "
@@ -353,7 +534,9 @@ def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
                     None, "listed in the sitemap", page.source, "sitemap"))
 
     # --- llms.txt
-    if llms is None:
+    if llms is None and "llms.txt" in own_refused:
+        pass  # refused, not absent
+    elif llms is None:
         findings.append(_finding(
             "llms.missing", WARNING,
             "No llms.txt. It is a young convention rather than a standard, and no "
@@ -369,7 +552,7 @@ def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
 
     return {
         "findings": findings,
-        "rules_run": list(checks_for(has_build)),
+        "rules_run": list(checks_for(has_build, probed)),
         "sitemap_found": found,
         "sitemap_urls": len(sitemap_urls),
         "robots_found": robots is not None,
@@ -377,6 +560,7 @@ def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
         # Pages the coverage rule actually compared: a `noindex` page and the 404
         # page are exempt, so counting them would overstate what was looked at.
         "checked_pages": compared,
+        "blocked_files": sum(1 for name in FILES if refusals.get(name)),
     }
 
 
@@ -393,18 +577,112 @@ def _read_build_file(root: Path, url: str, host: str) -> str | None:
     return None
 
 
-def _fetch(url: str) -> str | None:
-    """A document over HTTP, or None. Absence is a result here, not an error."""
+OWN_USER_AGENT = f"Mozilla/5.0 (compatible; {TOOL_NAME}/{TOOL_VERSION})"
+
+_CLOUDFLARE_CODE = re.compile(r"error code:\s*(\d{4})", re.IGNORECASE)
+
+
+def _refusal_detail(body: str, headers) -> str:
+    """What the refusal says about who refused, when it says anything.
+
+    Cloudflare answers its own blocks with a short body naming a four-digit code;
+    1010 is Browser Integrity Check judging the user-agent, which on Pages
+    domains applies even where the zone has it switched off.
+    """
+    match = _CLOUDFLARE_CODE.search(body or "")
+    if match:
+        code = match.group(1)
+        return f"(Cloudflare {code}{', Browser Integrity Check' if code == '1010' else ''})"
+    mitigated = headers.get("cf-mitigated") if headers is not None else None
+    if mitigated:
+        return f"(Cloudflare {mitigated})"
+    return ""
+
+
+def _request(url: str, user_agent: str) -> tuple[int | None, str | None, str]:
+    """One GET: the status, the body when it succeeded, and what a refusal says.
+
+    The status is `None` when no HTTP answer arrived at all. Kept apart from the
+    rules so a refusal and an absence stay two different results — the
+    distinction this capability once lost by turning every failure into `None`.
+    """
+    import urllib.error
     import urllib.request
 
+    request = urllib.request.Request(url, headers={"User-Agent": user_agent})
     try:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": f"Mozilla/5.0 (compatible; {TOOL_NAME}/{TOOL_VERSION})"}
-        )
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-            return response.read().decode("utf-8", "replace")
-    except Exception:  # noqa: BLE001 - any failure means "not readable", which is a finding
-        return None
+            return response.status, response.read().decode("utf-8", "replace"), ""
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(4096).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 - the status is the answer; the body only annotates it
+            body = ""
+        return exc.code, None, _refusal_detail(body, exc.headers)
+    except Exception:  # noqa: BLE001 - no answer is "not readable", which is a finding
+        return None, None, ""
+
+
+class _OwnFetcher:
+    """The audit's own requests: cached, and remembering which were refused.
+
+    `_first_sitemap` can name the same candidate twice (a `Sitemap:` line that
+    is also a known name). One GET is enough: the answer cannot change inside a
+    run without the run reporting two different sites.
+    """
+
+    def __init__(self) -> None:
+        self.refused: dict[str, dict] = {}
+        self._bodies: dict[str, str | None] = {}
+
+    def __call__(self, url: str) -> str | None:
+        if url not in self._bodies:
+            status, body, detail = _request(url, OWN_USER_AGENT)
+            self._bodies[url] = body
+            if status in REFUSED:
+                self.refused[url] = {"agent": OWN_AGENT, "category": "audit",
+                                     "status": status, "detail": detail}
+        return self._bodies[url]
+
+
+def resolve_agents(settings: dict | None) -> list[tuple[str, str, str]]:
+    """`(name, category, user_agent)` for each crawler a live run impersonates.
+
+    A name from `AI_AGENTS` brings its category and published user-agent; an
+    override in `user_agents` replaces the string; any other name is sent as a
+    minimal `compatible;` token and reported as `custom`.
+    """
+    settings = settings or {}
+    names = settings.get("agents")
+    if names is None:
+        names = DEFAULT_AGENTS
+    overrides = settings.get("user_agents") or {}
+    resolved = []
+    for name in names:
+        category, user_agent = AI_AGENTS.get(name, ("custom", f"Mozilla/5.0 (compatible; {name})"))
+        resolved.append((name, category, overrides.get(name, user_agent)))
+    return resolved
+
+
+def probe_access(targets: dict[str, str], agents: list[tuple[str, str, str]],
+                 own_refused: dict[str, dict]) -> dict[str, list[dict]]:
+    """Request each file once per crawler and keep the refusals.
+
+    `targets` maps each of `FILES` to the URL that was (or would have been) read.
+    Only refusals are kept: a 404 for one crawler is the same 404 everyone gets,
+    and a timeout says nothing about policy.
+    """
+    access: dict[str, list[dict]] = {}
+    for name in FILES:
+        url = targets[name]
+        refused = [own_refused[url]] if url in own_refused else []
+        for agent, category, user_agent in agents:
+            status, _body, detail = _request(url, user_agent)
+            if status in REFUSED:
+                refused.append({"agent": agent, "category": category,
+                                "status": status, "detail": detail})
+        access[name] = refused
+    return access
 
 
 def _first_sitemap(directives: list[str], read: Callable[[str], str | None],
@@ -425,14 +703,31 @@ def _first_sitemap(directives: list[str], read: Callable[[str], str | None],
 
 def run(config, live: bool = False, run: str | None = None, **_ignored) -> dict[str, Any]:
     """Read the three documents from the build output, or from the live site."""
+    access = None
+    agents: list[tuple[str, str, str]] = []
     if live:
-        read_url = _fetch
-        robots = _fetch(config.site_url.rstrip("/") + "/robots.txt")
-        llms = _fetch(config.site_url.rstrip("/") + "/llms.txt")
-        found = _first_sitemap(
-            sitemap_directives(robots or "") if robots else [],
-            _fetch, lambda u: u if "://" in u else urljoin(config.site_url.rstrip("/") + "/", u.lstrip("/")),
-        )
+        base = config.site_url.rstrip("/")
+        fetch = _OwnFetcher()
+        read_url = fetch
+        absolute = lambda u: u if "://" in u else urljoin(base + "/", u.lstrip("/"))  # noqa: E731
+        robots = fetch(base + "/robots.txt")
+        llms = fetch(base + "/llms.txt")
+        directives = sitemap_directives(robots or "") if robots else []
+        found = _first_sitemap(directives, fetch, absolute)
+        # The sitemap the crawlers are asked for: the one that was read, else
+        # the first candidate the audit itself was refused, else the one the
+        # site names, else the conventional name.
+        candidates = [absolute(d) for d in directives] + [absolute(n) for n in sitemaps.KNOWN_NAMES]
+        if found:
+            sitemap_url = found[0]
+        else:
+            sitemap_url = next((u for u in candidates if u in fetch.refused),
+                               candidates[0] if directives else absolute("sitemap.xml"))
+        agents = resolve_agents(getattr(config, "crawler_files", None))
+        access = probe_access(
+            {"robots.txt": base + "/robots.txt", "sitemap": sitemap_url,
+             "llms.txt": base + "/llms.txt"},
+            agents, fetch.refused)
         source = {"kind": "live_site", "path": None}
         pages, served, ignored = None, None, 0
     else:
@@ -456,6 +751,7 @@ def run(config, live: bool = False, run: str | None = None, **_ignored) -> dict[
         pages=pages,
         served=served,
         host=config.domain,
+        access=access,
     )
 
     findings = result["findings"]
@@ -476,6 +772,8 @@ def run(config, live: bool = False, run: str | None = None, **_ignored) -> dict[
             "sitemap_urls": result["sitemap_urls"],
             "llms_found": result["llms_found"],
             "checked_pages": result["checked_pages"],
+            "agents_probed": len(agents),
+            "blocked_files": result["blocked_files"],
             "total_critical_issues": critical,
             "total_warnings": len(findings) - critical,
         },
