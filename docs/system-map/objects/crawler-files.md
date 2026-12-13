@@ -5,7 +5,7 @@ universe: live
 status: verified
 entity: scripts/wo/capabilities/crawler_files/audit.py
 verified_at: 2026-12-13
-revision: 910e050554b1f17c6867a6824cc5c1612c6c3568
+revision: cd408f40da2bbae49bbac53873f555ed89839942
 ---
 
 # Crawler-Files
@@ -30,15 +30,17 @@ verlassen `rules_run`, und damit ist für den Leser sichtbar, dass sie überspru
 und nicht bestanden wurden (D55). Drei Dokumente werden geholt, kein Browser
 gestartet.
 
-**Ein Live-Lauf fragt auch, wer lesen darf** (D63). Jedes Dokument wird einmal mit
-dem eigenen User-Agent und einmal je konfiguriertem KI-Crawler angefordert
-(Default: `GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`,
-`Claude-User`, `Claude-SearchBot`). 401/402/403 werden zu `access.blocked` statt
-zu `*.missing`; ein Cloudflare-Code im Body wird benannt, 1010 als Browser
-Integrity Check. Die Regel ist live-only, weil eine Datei im Build niemanden
-abweisen kann. `robots.content_signal_conflict` liest `Content-Signal` und meldet
-eine Deklaration, die der Standard-Politik (`search=yes`, `ai-train=no`)
-widerspricht; ein fehlendes Signal ist kein Befund.
+**Ein Live-Lauf fragt auch, wer lesen darf** (D63). `robots.txt` und `llms.txt`
+werden einmal mit dem eigenen User-Agent und einmal je konfiguriertem KI-Crawler
+angefordert, die Sitemap unter jeder in `robots.txt` genannten URL plus der
+tatsächlich gelesenen (Default: `GPTBot`, `ClaudeBot`, `PerplexityBot`,
+`CCBot`, `OAI-SearchBot`, `Claude-User`, `Claude-SearchBot`). 401/402/403 werden
+zu `access.blocked` statt zu `*.missing`, ein Befund nennt die betroffene URL;
+ein Cloudflare-Code im Body wird benannt, 1010 als Browser Integrity Check. Die
+Regel ist live-only, weil eine Datei im Build niemanden abweisen kann.
+`robots.content_signal_conflict` liest `Content-Signal` und meldet eine
+Deklaration, die der Standard-Politik (`search=yes`, `ai-train=no`) widerspricht;
+ein fehlendes Signal ist kein Befund.
 
 **Aus einer unlesbaren Sitemap wird keine Deckung behauptet** (D56). Fehlt die
 Sitemap, ist sie unlesbar oder leer, entfallen die beiden Deckungsregeln
