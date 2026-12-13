@@ -35,6 +35,7 @@ INDEX = ('<?xml version="1.0" encoding="utf-8"?>'
          '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
          "<sitemap><loc>{}</loc></sitemap></sitemapindex>")
 GOOD_ROBOTS = "User-agent: *\nDisallow: /admin/\n\nSitemap: https://example.com/sitemap.xml\n"
+NO_SITEMAP_ROBOTS = "User-agent: *\nDisallow: /admin/\n"
 
 
 def _index_of(*urls: str) -> str:
@@ -56,8 +57,9 @@ def _by_rule(result, rule_id):
     return [f for f in result["findings"] if f["rule_id"] == rule_id]
 
 
-def _refusal(agent, status=403, detail="", category="training"):
-    return {"agent": agent, "category": category, "status": status, "detail": detail}
+def _refusal(agent, status=403, detail="", category="training", url=""):
+    return {"agent": agent, "category": category, "status": status,
+            "detail": detail, "url": url}
 
 
 class FakeServer:
@@ -210,6 +212,25 @@ class ContentSignalTest(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn("gptbot: ai-train=yes", findings[0]["observed"])
         self.assertNotIn("claudebot", findings[0]["observed"])
+
+    def test_a_rule_only_group_does_not_leak_its_agent(self):
+        """GPTBot's Disallow group must not become part of ClaudeBot's signal."""
+        robots = ("User-agent: GPTBot\nDisallow: /\n"
+                  "User-agent: ClaudeBot\nContent-Signal: ai-train=yes\n")
+        result = cf.audit_sources(robots=robots, sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("claudebot: ai-train=yes", findings[0]["observed"])
+        self.assertNotIn("gptbot", findings[0]["observed"])
+
+    def test_consecutive_user_agents_share_a_signal(self):
+        """Consecutive User-agent lines before a directive are one group."""
+        robots = ("User-agent: GPTBot\nUser-agent: ClaudeBot\n"
+                  "Content-Signal: ai-train=yes\n")
+        result = cf.audit_sources(robots=robots, sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("gptbot, claudebot: ai-train=yes", findings[0]["observed"])
 
     def test_both_policy_fields_are_reported_separately(self):
         result = cf.audit_sources(robots=self._robots("search=no, ai-train=yes"),
@@ -390,6 +411,15 @@ class AccessRuleTest(unittest.TestCase):
         self.assertIn("CCBot (training): 403", robots["observed"])
         self.assertEqual(result["blocked_files"], 2)
 
+    def test_a_sitemap_finding_names_the_url_that_was_refused(self):
+        result = cf.audit_sources(
+            robots=GOOD_ROBOTS, sitemap=None, llms=None,
+            access={"robots.txt": [], "llms.txt": [],
+                    "sitemap": [_refusal("GPTBot", url="https://example.com/sitemap_index.xml")]})
+        finding = _by_rule(result, "access.blocked")[0]
+        self.assertEqual(finding["subject"], "https://example.com/sitemap_index.xml")
+        self.assertIn("https://example.com/sitemap_index.xml", finding["message"])
+
     def test_the_audit_refused_is_blocked_not_missing(self):
         """The defect this rule exists for: a 403 used to read as `llms.missing`."""
         result = cf.audit_sources(
@@ -472,9 +502,40 @@ class LivePathTest(unittest.TestCase):
         report = self._run(server, agents=["CCBot"])
         self.assertEqual(_by_rule(report, "sitemap.missing"), [])
         blocked = _by_rule(report, "access.blocked")
-        self.assertEqual([f["subject"] for f in blocked], ["sitemap.xml"])
+        self.assertEqual([f["subject"] for f in blocked],
+                         ["https://example.com/sitemap.xml"])
         self.assertIn("website-optimizer (audit): 402", blocked[0]["observed"])
         self.assertIn("CCBot (training): 402", blocked[0]["observed"])
+
+    def test_a_refused_unrelated_candidate_does_not_hide_a_missing_sitemap(self):
+        """A WAF rule on /wp-sitemap.xml is not a sitemap the site ever named."""
+        files = {"/robots.txt": NO_SITEMAP_ROBOTS,
+                 "/llms.txt": SITE_FILES["/llms.txt"]}
+        server = FakeServer(files, refuse={
+            "website-optimizer": ({"/wp-sitemap.xml"}, 403, ""),
+            "GPTBot": ({"/wp-sitemap.xml"}, 403, "")})
+        report = self._run(server)
+        self.assertEqual(len(_by_rule(report, "sitemap.missing")), 1)
+        self.assertEqual(_by_rule(report, "access.blocked"), [])
+
+    def test_the_declared_sitemap_is_probed_when_a_fallback_is_read(self):
+        """The fallback is coverage; the refusal still belongs to the named URL."""
+        robots = ("User-agent: *\nAllow: /\n"
+                  "Sitemap: https://example.com/custom-sitemap.xml\n")
+        files = {"/robots.txt": robots,
+                 "/sitemap.xml": SITE_FILES["/sitemap.xml"],
+                 "/llms.txt": SITE_FILES["/llms.txt"]}
+        server = FakeServer(files, refuse={
+            "website-optimizer": ({"/custom-sitemap.xml"}, 403, ""),
+            "GPTBot": ({"/custom-sitemap.xml"}, 403, "")})
+        report = self._run(server)
+        self.assertTrue(report["summary"]["sitemap_found"])
+        self.assertEqual(_by_rule(report, "sitemap.missing"), [])
+        blocked = _by_rule(report, "access.blocked")
+        self.assertEqual([f["subject"] for f in blocked],
+                         ["https://example.com/custom-sitemap.xml"])
+        self.assertIn("website-optimizer (audit): 403", blocked[0]["observed"])
+        self.assertIn("GPTBot (training): 403", blocked[0]["observed"])
 
     def test_a_404_for_everyone_stays_missing(self):
         files = {k: v for k, v in SITE_FILES.items() if k != "/llms.txt"}

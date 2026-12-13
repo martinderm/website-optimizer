@@ -45,10 +45,12 @@ which is how a reader can tell they were skipped instead of passing.
 The live path fetches the three documents, following a sitemap index to its
 children. It renders no pages and needs no browser.
 
-**A live run also asks who may read them.** Each document is requested once as
-the audit's own user-agent and once per configured AI crawler (default:
-`GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`, `Claude-User`,
-`Claude-SearchBot`). A 401, 402 or 403 is `access.blocked`, not
+**A live run also asks who may read them.** `robots.txt` and `llms.txt` are
+requested once as the audit's own user-agent and once per configured AI crawler
+(default: `GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`,
+`Claude-User`, `Claude-SearchBot`). The sitemap is requested under every
+`Sitemap:` URL the site names and under the one the audit actually read; each
+finding names the URL. A 401, 402 or 403 is `access.blocked`, not
 `*.missing`: the file may be there, and a missing finding would send the reader
 to the build while the edge is the cause. Where the body names a Cloudflare
 error code, the finding carries it; 1010 is Browser Integrity Check.
@@ -60,10 +62,11 @@ agents = ["GPTBot", "Claude-User"]          # omit for the default set
 GPTBot = "GPTBot/9.9"                       # only if an operator changed it
 ```
 
-Only refusals are kept. A 404 for every crawler is still `*.missing`, and a
-timeout says nothing about policy. The probe shows how the edge treats the
-user-agent string; it does not use a crawler operator's verified IPs, and it
-cannot prove a dashboard setting.
+Only refusals are kept. A 404 to the audit's own request is still `*.missing`;
+a 404 or 200 seen only by a probed crawler does not change what the audit could
+read. A timeout says nothing about policy. The probe shows how the edge treats
+the user-agent string; it does not use a crawler operator's verified IPs, and
+it cannot prove a dashboard setting.
 
 ## Content-Signal
 

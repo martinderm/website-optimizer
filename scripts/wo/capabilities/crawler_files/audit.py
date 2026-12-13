@@ -208,6 +208,7 @@ def content_signals(text: str) -> list[tuple[list[str], dict[str, str]]]:
     parsed: list[tuple[list[str], dict[str, str]]] = []
     agents: list[str] = []
     signals: dict[str, str] = {}
+    has_rules = False
 
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -216,22 +217,27 @@ def content_signals(text: str) -> list[tuple[list[str], dict[str, str]]]:
         field, _, value = line.partition(":")
         field = field.strip().lower()
         if field == "user-agent":
-            # A group that declared signals and is followed by a new user-agent
-            # is complete. Without this reset the next group's signal would be
-            # attributed to the previous group's agents as well.
-            if signals:
-                parsed.append((agents, signals))
-                agents, signals = [], {}
+            # A group ends at the next User-agent line once it has a directive.
+            # Consecutive User-agent lines before any directive still share a
+            # group, which is why this is a flag and not "was a signal seen":
+            # a group with only a Disallow must not leak its agent into the
+            # next group's Content-Signal.
+            if has_rules:
+                if signals and agents:
+                    parsed.append((agents, signals))
+                agents, signals, has_rules = [], {}, False
             agents.append(value.strip().lower())
-        elif field == "content-signal":
-            for part in value.split(","):
-                name, separator, declared = part.partition("=")
-                if not separator:
-                    continue
-                name = name.strip().lower()
-                declared = declared.strip().lower()
-                if name and declared:
-                    signals[name] = declared
+        else:
+            has_rules = True
+            if field == "content-signal":
+                for part in value.split(","):
+                    name, separator, declared = part.partition("=")
+                    if not separator:
+                        continue
+                    name = name.strip().lower()
+                    declared = declared.strip().lower()
+                    if name and declared:
+                        signals[name] = declared
 
     if agents and signals:
         parsed.append((agents, signals))
@@ -388,26 +394,35 @@ def audit_sources(*, robots: str | None, sitemap: str | None, llms: str | None,
         refused = refusals.get(name, [])
         if not refused:
             continue
-        observed = "; ".join(
-            f"{r['agent']} ({r['category']}): {r['status']}"
-            + (f" {r['detail']}" if r.get("detail") else "")
-            for r in refused)
-        file_label = "the sitemap" if name == "sitemap" else name
-        findings.append(_finding(
-            "access.blocked", CRITICAL,
-            f"{file_label} is refused to {len(refused)} requester(s): {observed}. "
-            f"robots.txt states what is allowed, the sitemap lists what is there, "
-            f"and llms.txt is the entry point for assistants; a crawler refused one "
-            f"cannot read that answer, and a training crawler refused robots.txt "
-            f"cannot read the Disallow meant for it. "
-            f"The default is 200 for every crawler (llm-visibility.md); a refusal "
-            f"here is usually an edge setting — AI Crawl Control, Bot Preference "
-            f"Sync, Bot Fight Mode, Browser Integrity Check (1010) — not the origin. "
-            f"A request sent with "
-            f"a crawler's user-agent from this machine shows how the edge treats "
-            f"that user-agent, not how it treats the operator's verified IPs.",
-            observed, "200 for every crawler",
-            name if name != "sitemap" else "sitemap.xml", "edge / server"))
+        # A site may name more than one sitemap, and D37's fallback may have
+        # read another. One finding per URL keeps the subject a document the
+        # reader can actually request, instead of the conventional file name.
+        by_url: dict[str, list[dict]] = {}
+        for record in refused:
+            by_url.setdefault(record.get("url", ""), []).append(record)
+        for url, group in by_url.items():
+            observed = "; ".join(
+                f"{r['agent']} ({r['category']}): {r['status']}"
+                + (f" {r['detail']}" if r.get("detail") else "")
+                for r in group)
+            file_label = "the sitemap" if name == "sitemap" else name
+            where = f" ({url})" if name == "sitemap" and url else ""
+            subject = (url if name == "sitemap" and url
+                       else "sitemap.xml" if name == "sitemap" else name)
+            findings.append(_finding(
+                "access.blocked", CRITICAL,
+                f"{file_label}{where} is refused to {len(group)} requester(s): "
+                f"{observed}. robots.txt states what is allowed, the sitemap lists "
+                f"what is there, and llms.txt is the entry point for assistants; a "
+                f"crawler refused one cannot read that answer, and a training crawler "
+                f"refused robots.txt cannot read the Disallow meant for it. "
+                f"The default is 200 for every crawler (llm-visibility.md); a refusal "
+                f"here is usually an edge setting — AI Crawl Control, Bot Preference "
+                f"Sync, Bot Fight Mode, Browser Integrity Check (1010) — not the origin. "
+                f"A request sent with a crawler's user-agent from this machine shows "
+                f"how the edge treats that user-agent, not how it treats the "
+                f"operator's verified IPs.",
+                observed, "200 for every crawler", subject, "edge / server"))
 
     # --- robots.txt
     if robots is None and "robots.txt" in own_refused:
@@ -664,23 +679,27 @@ def resolve_agents(settings: dict | None) -> list[tuple[str, str, str]]:
     return resolved
 
 
-def probe_access(targets: dict[str, str], agents: list[tuple[str, str, str]],
+def probe_access(targets: dict[str, list[str]], agents: list[tuple[str, str, str]],
                  own_refused: dict[str, dict]) -> dict[str, list[dict]]:
-    """Request each file once per crawler and keep the refusals.
+    """Request each target once per crawler and keep the refusals.
 
-    `targets` maps each of `FILES` to the URL that was (or would have been) read.
-    Only refusals are kept: a 404 for one crawler is the same 404 everyone gets,
-    and a timeout says nothing about policy.
+    `targets` maps each of `FILES` to the URLs worth asking about. The sitemap
+    may have more than one: the site can name several, and D37's fallback can
+    have read a different one than the site named. Only refusals are kept: a
+    404 for one crawler is the same 404 everyone gets, and a timeout says
+    nothing about policy.
     """
     access: dict[str, list[dict]] = {}
     for name in FILES:
-        url = targets[name]
-        refused = [own_refused[url]] if url in own_refused else []
-        for agent, category, user_agent in agents:
-            status, _body, detail = _request(url, user_agent)
-            if status in REFUSED:
-                refused.append({"agent": agent, "category": category,
-                                "status": status, "detail": detail})
+        refused: list[dict] = []
+        for url in targets[name]:
+            if url in own_refused:
+                refused.append({**own_refused[url], "url": url})
+            for agent, category, user_agent in agents:
+                status, _body, detail = _request(url, user_agent)
+                if status in REFUSED:
+                    refused.append({"agent": agent, "category": category,
+                                    "status": status, "detail": detail, "url": url})
         access[name] = refused
     return access
 
@@ -714,19 +733,23 @@ def run(config, live: bool = False, run: str | None = None, **_ignored) -> dict[
         llms = fetch(base + "/llms.txt")
         directives = sitemap_directives(robots or "") if robots else []
         found = _first_sitemap(directives, fetch, absolute)
-        # The sitemap the crawlers are asked for: the one that was read, else
-        # the first candidate the audit itself was refused, else the one the
-        # site names, else the conventional name.
-        candidates = [absolute(d) for d in directives] + [absolute(n) for n in sitemaps.KNOWN_NAMES]
-        if found:
-            sitemap_url = found[0]
-        else:
-            sitemap_url = next((u for u in candidates if u in fetch.refused),
-                               candidates[0] if directives else absolute("sitemap.xml"))
+        # Probe every sitemap the site names, plus the one D37's fallback read
+        # when that is a different URL. With no directive and no readable
+        # sitemap, only the conventional name is a candidate: a 403 on an
+        # unrelated known name is not the site's sitemap.
+        sitemap_targets: list[str] = []
+        for value in directives:
+            url = absolute(value)
+            if url not in sitemap_targets:
+                sitemap_targets.append(url)
+        if found and found[0] not in sitemap_targets:
+            sitemap_targets.append(found[0])
+        if not sitemap_targets:
+            sitemap_targets.append(absolute("sitemap.xml"))
         agents = resolve_agents(getattr(config, "crawler_files", None))
         access = probe_access(
-            {"robots.txt": base + "/robots.txt", "sitemap": sitemap_url,
-             "llms.txt": base + "/llms.txt"},
+            {"robots.txt": [base + "/robots.txt"], "sitemap": sitemap_targets,
+             "llms.txt": [base + "/llms.txt"]},
             agents, fetch.refused)
         source = {"kind": "live_site", "path": None}
         pages, served, ignored = None, None, 0
