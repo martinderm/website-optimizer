@@ -1735,3 +1735,31 @@ overclaim on third-party origins and comment-aware `font-display` matching.
 The `//`-key bug is the one that justifies the mechanism: it lived in a
 helper, both call sites shared it, and no test exercised a root-level relative
 reference — each now does.
+
+## D62 - AI crawlers: no training, otherwise allow, and no 403 by default
+
+**Status:** accepted
+**Date:** 2026-12-13
+**Support level:** partially_supported
+
+**Decision:** `references/llm-visibility.md` names a default bot policy:
+Training disallowed in `robots.txt` with `Content-Signal: ai-train=no`, Search
+and Agent allowed, no edge block (403/402) for AI crawlers, and `robots.txt`,
+`sitemap.xml` and `llms.txt` reachable with 200 for every crawler. A 403 block
+is a per-site exception with a recorded reason. The Cloudflare settings that
+silently turn the declaration into a block (Training Disallow with Bot
+Preference Sync, per-crawler Block, Bot Fight Mode, Browser Integrity Check /
+1010) are named next to it.
+
+**Why a default here, against D42.** D42 keeps decisions out of the skill
+because an unmarked recommendation becomes a default in disguise. This one is
+marked as the default, was decided by the owner rather than inferred, and the
+override is explicit: a site records a different decision in its own reference
+file. The previous text offered "Disallow / Block" without preference; the first site audited
+against it was found with an edge block that also hid `llms.txt` and
+`robots.txt` from the crawlers they address.
+
+**Not measured.** `crawler-files` fetches with one fixed user-agent and maps any
+HTTP error to absence, so a 403 for an AI crawler shows as `*.missing` at best
+and AI crawler groups or `Content-Signal` lines are not read. Recorded as a gap
+in the reference; no rule is added in this change.
