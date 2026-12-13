@@ -51,7 +51,7 @@ overwritten, always comparable. See [SKILL.md](SKILL.md) for routing.
 | `wo.py on-page` | SEO and accessibility signals inside a page | build, or browser with `--live` |
 | `wo.py images` | image delivery, dimensions, formats, icons, video posters | build, or browser with `--live` |
 | `wo.py schema` | JSON-LD structure and completeness | build, or browser with `--live` |
-| `wo.py crawler-files` | robots.txt, the sitemap and llms.txt | build files, or 3 URLs with `--live` (minus 2 rules) |
+| `wo.py crawler-files` | robots.txt, the sitemap, llms.txt and their `Content-Signal` | build files, or 3 URLs probed as AI crawlers with `--live` |
 | `wo.py links` | the internal link graph: broken targets, orphans, depth | build only — raises on `--live` |
 | `wo.py performance` | page weight against budgets, render-blocking scripts, font-display, preload targets, third-party origins | build only — raises on `--live` |
 | `wo.py redirects` | do redirect rules match what the live server does | live probes only |
@@ -150,6 +150,9 @@ rather than passing quietly:
   beyond it would read as unreachable and every link to them as broken. The
   capability raises on `--live` and names the way back rather than reporting a
   number about the crawl as though it were about the site.
+- `crawler-files --live` asks with a crawler's user-agent, not from its verified
+  IPs. It shows how the edge treats the string and names a Cloudflare code, but
+  it cannot prove a dashboard setting.
 
 ## Scope boundary
 

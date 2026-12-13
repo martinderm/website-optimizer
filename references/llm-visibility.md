@@ -189,18 +189,26 @@ reference and Radar directory are the living lists; category assignments move
 (a bot can be reclassified between Search, Agent and Training). Link to them
 rather than restating them.
 
-**Not measured by** `crawler-files`. That capability reads `robots.txt`,
-`sitemap.xml` and `llms.txt`; it cannot prove a dashboard setting, and a fetch
-made with this tool's own user-agent says nothing about how the edge treats
-`GPTBot`. In particular, the live fetch sends one fixed user-agent and treats
-any HTTP error, a 403 included, as absence: a 403 on `llms.txt` or the sitemap
-surfaces as `llms.missing` / `sitemap.missing`, and nothing reports a 403 *for
-an AI crawler*. AI crawler groups and `Content-Signal` lines in `robots.txt` are
-not read either. Until a rule exists, check rule 2 above by requesting the three
-files with a training, a search and an agent user-agent. Verify the edge policy in Cloudflare's AI Crawl Control / Security
-Events (blocked requests for the allowed categories are the tell), and hand the
-change itself to the hosting skill — this skill advises, it does not configure
-Cloudflare.
+**Measured by** `crawler-files`, within limits. `robots.content_signal_conflict`
+reads `Content-Signal` and reports a declared value that contradicts the policy
+above: `search=no` denies the indexing the site is trying to earn, and
+`ai-train=yes` grants the training use the policy refuses. A missing declaration
+is not a finding — the Content Signals text says a signal the operator does not
+include neither grants nor restricts permission. In a live run, `access.blocked`
+requests `robots.txt`, the sitemap and `llms.txt` as the audit's own user-agent
+and as a configurable set of AI crawlers (default: `GPTBot`, `ClaudeBot`,
+`PerplexityBot`, `CCBot`, `OAI-SearchBot`, `Claude-User`, `Claude-SearchBot`)
+and reports a 401/402/403 as a refusal rather than as `*.missing`; a Cloudflare
+four-digit code in the body is named, with 1010 identified as Browser Integrity
+Check.
+
+**What it still cannot prove.** A dashboard setting. A fetch made with a
+crawler's user-agent from this machine shows how the edge treats that
+user-agent, not how it treats the operator's verified IPs, and the response does
+not name the rule that produced it. Verify the edge policy in Cloudflare's AI
+Crawl Control / Security Events (blocked requests for the allowed categories are
+the tell), and hand the change itself to the hosting skill — this skill advises,
+it does not configure Cloudflare.
 
 ## Writing content that extracts well
 
@@ -282,6 +290,7 @@ content the page does not show is a violation.
 - [ ] `## Optional` holds only genuinely secondary resources
 - [ ] Links match the current live domain; no staging URLs
 - [ ] AI crawler policy decided and recorded for the site (default: Training disallowed via `robots.txt` + `ai-train=no`, Search and Agent allowed)
+- [ ] `Content-Signal` matches that policy (default: `search=yes, ai-train=no`) where one is declared
 - [ ] `robots.txt`, `sitemap.xml` and `llms.txt` answer 200 to every crawler, training crawlers included
 - [ ] No 403/402 edge block for AI crawlers unless recorded as a reasoned per-site exception
 - [ ] Where the domain sits behind Cloudflare: AI Crawl Control, Bot Preference Sync, Bot Fight Mode and Browser Integrity Check checked against the policy, verified in AI Crawl Control / Security Events and with a request per category
