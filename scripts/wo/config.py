@@ -52,6 +52,9 @@ class SiteConfig:
     # so a workspace can declare its sitemap and limits once, but nothing reads
     # it unless --live was passed.
     crawl: dict = field(default_factory=lambda: crawl_settings({}))
+    # D63: which crawler user-agents a live `crawler-files` run requests the
+    # three files with. `agents: None` is the capability's default set.
+    crawler_files: dict = field(default_factory=lambda: _crawler_files_settings({}))
 
     @property
     def classification(self) -> str:
@@ -165,7 +168,29 @@ def load(path: Path | None = None, workspace_root: Path | None = None) -> SiteCo
         capabilities=list(audit.get("capabilities", ["on-page"])),
         redirects=_redirect_settings(data),
         crawl=crawl_settings(data),
+        crawler_files=_crawler_files_settings(data),
     )
+
+
+def _crawler_files_settings(data: dict) -> dict:
+    """`[crawler_files]` block: the crawlers a live run impersonates.
+
+    `agents` absent means the capability's default set; an empty list means
+    only the audit's own request. `user_agents` replaces the string sent for a
+    name, for an operator that changed its user-agent before this tool did.
+    """
+    section = data.get("crawler_files", {})
+    if not isinstance(section, dict):
+        raise ConfigError("[crawler_files] must be a table.")
+    agents = section.get("agents")
+    if agents is not None and (
+            not isinstance(agents, list) or not all(isinstance(a, str) and a for a in agents)):
+        raise ConfigError("[crawler_files] agents must be a list of crawler names.")
+    user_agents = section.get("user_agents", {})
+    if not isinstance(user_agents, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v for k, v in user_agents.items()):
+        raise ConfigError("[crawler_files.user_agents] must map crawler names to user-agent strings.")
+    return {"agents": agents, "user_agents": dict(user_agents)}
 
 
 def _redirect_settings(data: dict) -> dict:
@@ -207,6 +232,13 @@ contacted_private_surface = false
 # retention_class "audit-run" keeps this run; "crawl-ephemeral" applies to raw
 # crawl output under data/, which is regenerable and may be deleted freely.
 retention_class = "audit-run"
+
+# A live `crawler-files` run requests robots.txt, the sitemap and llms.txt as
+# each of these crawlers. Omit `agents` for the default set. `user_agents`
+# replaces the string sent for a name when an operator has changed it.
+# [crawler_files]
+# agents = ["GPTBot", "ClaudeBot", "PerplexityBot", "CCBot",
+#           "OAI-SearchBot", "Claude-User", "Claude-SearchBot"]
 
 # Redirect rules are verified live, so this capability needs [redirects].
 # Add "redirects" to capabilities above to switch it on.

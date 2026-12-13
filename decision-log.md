@@ -1763,3 +1763,58 @@ against it was found with an edge block that also hid `llms.txt` and
 HTTP error to absence, so a 403 for an AI crawler shows as `*.missing` at best
 and AI crawler groups or `Content-Signal` lines are not read. Recorded as a gap
 in the reference; no rule is added in this change.
+
+## D63 - `crawler-files` probes AI-crawler access and reads Content-Signal
+
+**Status:** accepted
+**Date:** 2026-12-13
+**Support level:** observed
+
+**Decision:** `crawler-files` gains two rules. `access.blocked` (critical, live
+only) requests `robots.txt`, the sitemap and `llms.txt` once with the audit's
+own user-agent and once per configured AI crawler; a 401, 402 or 403 becomes its
+own finding, never `*.missing`, and a Cloudflare four-digit code in the body is
+named (1010 is Browser Integrity Check). `robots.content_signal_conflict`
+(warning, both sources) compares a declared `Content-Signal` with the default
+policy `search=yes, ai-train=no`; a missing declaration is not a finding.
+`[crawler_files] agents` and `user_agents` configure the probe set; the default
+is `GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`,
+`Claude-User`, `Claude-SearchBot`. `LIVE_ONLY` joins `STATIC_ONLY`, and
+`checks_for(has_build, probed)` derives `rules_run` from both. Version 0.9.0
+under D43.
+
+**Why a refusal is not a missing file.** The audit's own 403 on `llms.txt` is
+not evidence that the file is absent: the origin may serve it and the edge may
+refuse this request. Reporting `llms.missing` sends the reader to the generator,
+where there is nothing to fix. The two states have different causes and owners -
+a missing file belongs to the build, a refused one to AI Crawl Control, Bot
+Fight Mode or Browser Integrity Check. The first live run against the site that
+prompted D62 answered 200 for `robots.txt` and 403 for `sitemap.xml` and
+`llms.txt` to `GPTBot`, `ClaudeBot`, `CCBot` and `PerplexityBot`; before this
+change that read as two `*.missing` warnings and no refusal at all.
+
+**Why the probe repeats the request per agent.** A single user-agent cannot
+distinguish an edge policy from an origin answer. A 403 that only a training
+crawler receives is the policy working (or a recorded exception); a 403 that
+also hits a search crawler is a contradiction. The default set covers all three
+behaviours from `references/sources.md` with the three training and three search
+crawlers the default policy names, plus `Claude-User` for Agent; the rest of the
+table stays one config entry away. Requests are GETs with the operator's
+published user-agent string, nothing more; they do not use a verified IP, so
+they measure the string, not the operator.
+
+**Why Content-Signal is a warning.** The policy in `references/llm-visibility.md`
+is a default, and a site may record a different decision. `ai-train=yes` is a
+legal grant and `search=no` removes the citation path, but neither is a
+technical lockout; the finding names the declaration and the expected value and
+leaves the judgement to the site. Only a declaration can contradict: the
+Content Signals text says an omitted signal neither grants nor restricts
+permission, so absence is silence rather than a defect. A signal under
+`User-agent: *` is the site default, one under a named crawler is evaluated for
+that crawler and can reverse the default on its own.
+
+**What it cannot prove.** A dashboard setting. The response does not name the
+Cloudflare rule, and a fetch with a crawler's user-agent from this machine says
+nothing about how the same edge treats the operator's verified IPs. The finding
+message says so; the reference says where to confirm it. Rendering, indexing and
+crawler obedience remain outside this capability, as before.

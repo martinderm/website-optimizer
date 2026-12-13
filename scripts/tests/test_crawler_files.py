@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -53,6 +54,52 @@ def _ids(result):
 
 def _by_rule(result, rule_id):
     return [f for f in result["findings"] if f["rule_id"] == rule_id]
+
+
+def _refusal(agent, status=403, detail="", category="training"):
+    return {"agent": agent, "category": category, "status": status, "detail": detail}
+
+
+class FakeServer:
+    """Stands in for `_request`: answers by URL path and user-agent token.
+
+    `refuse` maps a user-agent token to the paths it is refused, with the
+    status and detail the edge gives. Everything in `files` is served with 200
+    to everyone else; anything else is a 404. Every request is recorded, so a
+    test can say who was asked for what.
+    """
+
+    def __init__(self, files, refuse=None):
+        self.files = files
+        self.refuse = refuse or {}
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, url, user_agent):
+        path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+        self.calls.append((path, user_agent))
+        for token, (paths, status, detail) in self.refuse.items():
+            if token in user_agent and path in paths:
+                return status, None, detail
+        if path in self.files:
+            return 200, self.files[path], ""
+        return 404, None, ""
+
+
+def _live_config(agents=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+    config = SiteConfig(site_url="https://example.com", domain="example.com",
+                        static_dir=root, workspace_root=root)
+    if agents is not None:
+        config.crawler_files = {"agents": agents, "user_agents": {}}
+    return config
+
+
+SITE_FILES = {
+    "/robots.txt": GOOD_ROBOTS,
+    "/sitemap.xml": _urlset("https://example.com/"),
+    "/llms.txt": "# Example\n\n- [Home](https://example.com/)\n",
+}
 
 
 class RobotsTest(unittest.TestCase):
@@ -102,6 +149,81 @@ class RobotsTest(unittest.TestCase):
     def test_a_missing_robots_file_does_not_also_report_a_missing_directive(self):
         result = cf.audit_sources(robots=None, sitemap=None, llms=None)
         self.assertEqual(_by_rule(result, "robots.sitemap_missing"), [])
+
+
+class ContentSignalTest(unittest.TestCase):
+    """`robots.content_signal_conflict`: a declaration measured against the policy."""
+
+    @staticmethod
+    def _robots(signal: str, agents: str = "*") -> str:
+        return f"User-agent: {agents}\nContent-Signal: {signal}\nAllow: /\n"
+
+    def test_the_policy_signal_is_silent(self):
+        result = cf.audit_sources(
+            robots=self._robots("search=yes, ai-train=no, use=reference"),
+            sitemap=None, llms=None)
+        self.assertEqual(_by_rule(result, "robots.content_signal_conflict"), [])
+
+    def test_no_declaration_is_not_a_conflict(self):
+        """Absence grants and restricts nothing, so it is not a contradiction."""
+        result = cf.audit_sources(robots=GOOD_ROBOTS, sitemap=None, llms=None)
+        self.assertEqual(_by_rule(result, "robots.content_signal_conflict"), [])
+
+    def test_ai_train_yes_contradicts_the_policy(self):
+        result = cf.audit_sources(robots=self._robots("ai-train=yes"),
+                                  sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["severity"], "warning")
+        self.assertIn("*: ai-train=yes", findings[0]["observed"])
+        self.assertIn("ai-train=no", findings[0]["expected"])
+
+    def test_search_no_contradicts_the_policy(self):
+        result = cf.audit_sources(robots=self._robots("search=no"),
+                                  sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("*: search=no", findings[0]["observed"])
+
+    def test_case_and_spacing_do_not_hide_a_conflict(self):
+        result = cf.audit_sources(
+            robots="user-agent: *\ncontent-signal: SEARCH = NO\n",
+            sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("search=no", findings[0]["observed"])
+
+    def test_a_named_agent_can_reverse_the_default(self):
+        robots = ("User-agent: *\nContent-Signal: ai-train=no\nAllow: /\n\n"
+                  "User-agent: GPTBot\nContent-Signal: ai-train=yes\nAllow: /\n")
+        result = cf.audit_sources(robots=robots, sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("gptbot: ai-train=yes", findings[0]["observed"])
+
+    def test_a_signal_is_not_attributed_to_the_next_group(self):
+        """The parser must close a signal-only group at the next User-agent line."""
+        robots = ("User-agent: GPTBot\nContent-Signal: ai-train=yes\n\n"
+                  "User-agent: ClaudeBot\nContent-Signal: ai-train=no\n")
+        result = cf.audit_sources(robots=robots, sitemap=None, llms=None)
+        findings = _by_rule(result, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("gptbot: ai-train=yes", findings[0]["observed"])
+        self.assertNotIn("claudebot", findings[0]["observed"])
+
+    def test_both_policy_fields_are_reported_separately(self):
+        result = cf.audit_sources(robots=self._robots("search=no, ai-train=yes"),
+                                  sitemap=None, llms=None)
+        observed = {f["observed"] for f in _by_rule(result, "robots.content_signal_conflict")}
+        self.assertEqual(observed, {"*: search=no", "*: ai-train=yes"})
+
+    def test_the_rule_runs_in_both_sources(self):
+        static = cf.audit_sources(robots=self._robots("ai-train=yes"),
+                                  sitemap=None, llms=None)
+        live = cf.audit_sources(robots=self._robots("ai-train=yes"), sitemap=None,
+                                llms=None, access={name: [] for name in cf.FILES})
+        self.assertIn("robots.content_signal_conflict", static["rules_run"])
+        self.assertIn("robots.content_signal_conflict", live["rules_run"])
 
 
 class SitemapTest(unittest.TestCase):
@@ -252,6 +374,199 @@ class LlmsTest(unittest.TestCase):
         self.assertEqual(_by_rule(result, "llms.empty"), [])
 
 
+class AccessRuleTest(unittest.TestCase):
+    """`access.blocked`: a refusal is its own finding, and never a missing file."""
+
+    def test_a_refused_crawler_is_one_critical_finding_per_file(self):
+        result = cf.audit_sources(
+            robots=GOOD_ROBOTS, sitemap=_urlset("https://example.com/"), llms="- [a](b)",
+            access={"robots.txt": [_refusal("GPTBot"), _refusal("CCBot")],
+                    "sitemap": [], "llms.txt": [_refusal("GPTBot")]})
+        blocked = _by_rule(result, "access.blocked")
+        self.assertEqual(sorted(f["subject"] for f in blocked), ["llms.txt", "robots.txt"])
+        self.assertTrue(all(f["severity"] == "critical" for f in blocked))
+        robots = next(f for f in blocked if f["subject"] == "robots.txt")
+        self.assertIn("GPTBot (training): 403", robots["observed"])
+        self.assertIn("CCBot (training): 403", robots["observed"])
+        self.assertEqual(result["blocked_files"], 2)
+
+    def test_the_audit_refused_is_blocked_not_missing(self):
+        """The defect this rule exists for: a 403 used to read as `llms.missing`."""
+        result = cf.audit_sources(
+            robots=None, sitemap=None, llms=None,
+            access={name: [_refusal(cf.OWN_AGENT, category="audit")] for name in cf.FILES})
+        self.assertEqual(_ids(result), ["access.blocked"] * 3)
+
+    def test_a_file_that_is_absent_is_still_missing(self):
+        result = cf.audit_sources(robots=GOOD_ROBOTS, sitemap=None, llms=None,
+                                  access={name: [] for name in cf.FILES})
+        self.assertEqual(len(_by_rule(result, "llms.missing")), 1)
+        self.assertEqual(_by_rule(result, "access.blocked"), [])
+
+    def test_the_cloudflare_code_is_named(self):
+        self.assertEqual(cf._refusal_detail("Error code: 1010", None),
+                         "(Cloudflare 1010, Browser Integrity Check)")
+        self.assertEqual(cf._refusal_detail("error code: 1020", None), "(Cloudflare 1020)")
+        self.assertEqual(cf._refusal_detail("<html>Forbidden</html>", {}), "")
+
+    def test_a_static_run_does_not_declare_the_access_rule(self):
+        result = cf.audit_sources(robots=GOOD_ROBOTS, sitemap=None, llms=None)
+        self.assertNotIn("access.blocked", result["rules_run"])
+
+
+class LivePathTest(unittest.TestCase):
+    """`run(live=True)` against a fake server: who is asked for what, and what is reported."""
+
+    def _run(self, server, agents=None):
+        with mock.patch.object(cf, "_request", server):
+            return cf.run(_live_config(agents), live=True)
+
+    def test_every_file_is_requested_as_every_default_crawler(self):
+        server = FakeServer(SITE_FILES)
+        report = self._run(server)
+        for path in ("/robots.txt", "/sitemap.xml", "/llms.txt"):
+            asked = {ua for p, ua in server.calls if p == path}
+            for name in cf.DEFAULT_AGENTS:
+                self.assertTrue(any(name in ua for ua in asked), f"{name} never asked for {path}")
+        self.assertEqual(report["summary"]["agents_probed"], len(cf.DEFAULT_AGENTS))
+        self.assertEqual(report["findings"], [])
+        self.assertIn("access.blocked", report["rules_run"])
+
+    def test_the_default_set_is_the_seven_named_crawlers(self):
+        self.assertEqual(cf.DEFAULT_AGENTS, (
+            "GPTBot", "ClaudeBot", "PerplexityBot", "CCBot",
+            "OAI-SearchBot", "Claude-User", "Claude-SearchBot",
+        ))
+        categories = {cf.AI_AGENTS[name][0] for name in cf.DEFAULT_AGENTS}
+        self.assertEqual(categories, {"training", "search", "agent"})
+
+    def test_a_training_crawler_refused_at_the_edge_is_reported(self):
+        """The convivial-agents.work case: GPTBot gets 403 on all three files."""
+        server = FakeServer(SITE_FILES, refuse={
+            "GPTBot": ({"/robots.txt", "/sitemap.xml", "/llms.txt"}, 403, "")})
+        report = self._run(server)
+        blocked = _by_rule(report, "access.blocked")
+        self.assertEqual(len(blocked), 3)
+        self.assertTrue(all("GPTBot (training): 403" in f["observed"] for f in blocked))
+        self.assertTrue(all("ClaudeBot" not in f["observed"] for f in blocked))
+        self.assertEqual(_by_rule(report, "llms.missing"), [])
+        self.assertEqual(report["summary"]["blocked_files"], 3)
+        self.assertEqual(report["summary"]["total_critical_issues"], 3)
+
+    def test_a_1010_for_the_audit_itself_is_blocked_not_missing(self):
+        """Browser Integrity Check refuses the tool's own user-agent on llms.txt."""
+        server = FakeServer(SITE_FILES, refuse={
+            "website-optimizer": ({"/llms.txt"}, 403, "(Cloudflare 1010, Browser Integrity Check)")})
+        report = self._run(server, agents=[])
+        self.assertEqual(_by_rule(report, "llms.missing"), [])
+        blocked = _by_rule(report, "access.blocked")
+        self.assertEqual([f["subject"] for f in blocked], ["llms.txt"])
+        self.assertIn("1010", blocked[0]["observed"])
+        self.assertFalse(report["summary"]["llms_found"])
+
+    def test_a_refused_sitemap_is_found_through_the_robots_directive(self):
+        """The sitemap the crawlers are asked for is the one the site names."""
+        server = FakeServer(SITE_FILES, refuse={
+            "website-optimizer": ({"/sitemap.xml"}, 402, ""),
+            "CCBot": ({"/sitemap.xml"}, 402, "")})
+        report = self._run(server, agents=["CCBot"])
+        self.assertEqual(_by_rule(report, "sitemap.missing"), [])
+        blocked = _by_rule(report, "access.blocked")
+        self.assertEqual([f["subject"] for f in blocked], ["sitemap.xml"])
+        self.assertIn("website-optimizer (audit): 402", blocked[0]["observed"])
+        self.assertIn("CCBot (training): 402", blocked[0]["observed"])
+
+    def test_a_404_for_everyone_stays_missing(self):
+        files = {k: v for k, v in SITE_FILES.items() if k != "/llms.txt"}
+        report = self._run(FakeServer(files))
+        self.assertEqual(len(_by_rule(report, "llms.missing")), 1)
+        self.assertEqual(_by_rule(report, "access.blocked"), [])
+
+    def test_a_live_run_reads_content_signal(self):
+        files = dict(SITE_FILES)
+        files["/robots.txt"] = GOOD_ROBOTS.replace(
+            "User-agent: *", "User-agent: *\nContent-Signal: ai-train=yes", 1)
+        report = self._run(FakeServer(files))
+        findings = _by_rule(report, "robots.content_signal_conflict")
+        self.assertEqual(len(findings), 1)
+        self.assertIn("*: ai-train=yes", findings[0]["observed"])
+
+    def test_a_configured_name_and_override_are_sent(self):
+        server = FakeServer(SITE_FILES)
+        config = _live_config()
+        config.crawler_files = {"agents": ["GPTBot", "ExampleBot"],
+                                "user_agents": {"GPTBot": "GPTBot/9.9"}}
+        with mock.patch.object(cf, "_request", server):
+            report = cf.run(config, live=True)
+        sent = {ua for _p, ua in server.calls}
+        self.assertIn("GPTBot/9.9", sent)
+        self.assertIn("Mozilla/5.0 (compatible; ExampleBot)", sent)
+        self.assertEqual(report["summary"]["agents_probed"], 2)
+
+    def test_the_live_report_conforms_to_its_schema(self):
+        server = FakeServer(SITE_FILES, refuse={"GPTBot": ({"/llms.txt"}, 403, "")})
+        report = self._run(server)
+        self.assertEqual(report["crawl_mode"], "live")
+        self.assertEqual(jsonschema.validate(report, jsonschema.load_schema(SCHEMA)), [])
+
+
+class RequestTest(unittest.TestCase):
+    """`_request` keeps a refusal apart from an absence, and reads Cloudflare's code."""
+
+    def _http_error(self, status, body):
+        import io
+        import urllib.error
+        return urllib.error.HTTPError("https://example.com/llms.txt", status, "x",
+                                      {}, io.BytesIO(body.encode()))
+
+    def test_a_1010_is_a_403_with_its_code(self):
+        with mock.patch("urllib.request.urlopen",
+                        side_effect=self._http_error(403, "error code: 1010")):
+            status, body, detail = cf._request("https://example.com/llms.txt", "x")
+        self.assertEqual((status, body), (403, None))
+        self.assertIn("1010", detail)
+
+    def test_no_answer_has_no_status(self):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("refused")):
+            self.assertEqual(cf._request("https://example.com/", "x"), (None, None, ""))
+
+
+class OwnFetcherTest(unittest.TestCase):
+    def test_a_candidate_is_requested_once_per_run(self):
+        server = FakeServer(SITE_FILES)
+        with mock.patch.object(cf, "_request", server):
+            fetch = cf._OwnFetcher()
+            fetch("https://example.com/robots.txt")
+            fetch("https://example.com/robots.txt")
+        self.assertEqual([p for p, _ua in server.calls].count("/robots.txt"), 1)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_agents_default_to_the_capability_set(self):
+        from wo.config import _crawler_files_settings
+        self.assertIsNone(_crawler_files_settings({})["agents"])
+        self.assertEqual([a[0] for a in cf.resolve_agents(_crawler_files_settings({}))],
+                         list(cf.DEFAULT_AGENTS))
+
+    def test_a_malformed_agent_list_is_refused(self):
+        from wo.config import _crawler_files_settings
+        from wo.errors import ConfigError
+        with self.assertRaises(ConfigError):
+            _crawler_files_settings({"crawler_files": {"agents": "GPTBot"}})
+
+    def test_a_malformed_user_agents_map_is_refused(self):
+        from wo.config import _crawler_files_settings
+        from wo.errors import ConfigError
+        with self.assertRaises(ConfigError):
+            _crawler_files_settings({"crawler_files": {"user_agents": {"GPTBot": ""}}})
+
+    def test_a_non_table_is_refused(self):
+        from wo.config import _crawler_files_settings
+        from wo.errors import ConfigError
+        with self.assertRaises(ConfigError):
+            _crawler_files_settings({"crawler_files": "GPTBot"})
+
+
 class ContractTest(unittest.TestCase):
     def test_checks_covers_every_rule_this_capability_can_emit(self):
         emitted = set()
@@ -262,15 +577,27 @@ class ContractTest(unittest.TestCase):
         emitted |= set(_ids(cf.audit_sources(
             robots=GOOD_ROBOTS, sitemap=EMPTY_URLSET, llms=None)))
         emitted |= set(_ids(cf.audit_sources(
+            robots="User-agent: *\nContent-Signal: ai-train=yes\n",
+            sitemap=None, llms=None)))
+        emitted |= set(_ids(cf.audit_sources(
             robots=GOOD_ROBOTS, sitemap=_urlset("https://example.com/gone/"), llms=None,
             pages=[Page(source="b/index.html")], served=set(), host="example.com")))
+        emitted |= set(_ids(cf.audit_sources(
+            robots=GOOD_ROBOTS, sitemap=None, llms=None,
+            access={"robots.txt": [_refusal("GPTBot")], "sitemap": [], "llms.txt": []})))
         self.assertEqual(emitted - set(cf.CHECKS), set())
         self.assertEqual(set(cf.CHECKS) - emitted, set())
 
     def test_the_two_build_only_rules_drop_out_of_a_live_run(self):
         self.assertIn("sitemap.absent_page", cf.STATIC_ONLY)
-        self.assertNotIn("sitemap.absent_page", cf.checks_for(False))
-        self.assertEqual(set(cf.checks_for(True)), set(cf.CHECKS))
+        self.assertNotIn("sitemap.absent_page", cf.checks_for(False, probed=True))
+        self.assertEqual(set(cf.checks_for(True, probed=True)), set(cf.CHECKS))
+
+    def test_the_access_rule_drops_out_of_a_static_run(self):
+        """A file in a build cannot refuse anyone; a static run must not claim it checked."""
+        self.assertIn("access.blocked", cf.LIVE_ONLY)
+        self.assertNotIn("access.blocked", cf.checks_for(True))
+        self.assertIn("access.blocked", cf.checks_for(False, probed=True))
 
     def test_a_rule_never_runs_without_being_declared(self):
         """`rules_run` and the gate come from one predicate, not two.

@@ -56,7 +56,11 @@ TOOL_NAME = "website-optimizer"
 # result did. `link.target_missing` now accepts redirect sources, so two runs
 # with the same `rules_run` can report differently across this version and a
 # receipt should say which side of it the run was on.
-TOOL_VERSION = "0.8.1"
+# 0.9.0 added two rules to `crawler-files`: `access.blocked` (live only) probes
+# robots.txt, the sitemap and llms.txt as AI crawlers and reports a refusal as
+# itself rather than as `*.missing`; `robots.content_signal_conflict` measures a
+# declared Content-Signal against the site policy (D63).
+TOOL_VERSION = "0.9.0"
 
 # The artifact metadata contract. The authoritative schema lives in
 # agent-architecture; it is not copied here, because one definition of the

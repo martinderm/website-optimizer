@@ -51,7 +51,9 @@ whether a blocked *path* was blocked on purpose: only the usual delivery prefixe
 are recognised as mistakes (`/css`, `/js`, `/images`, `/img`, `/media`, `/assets`,
 `/fonts`, `/static`, `/uploads`), and the finding names the agent the rule applies
 to, because blocking CSS for one named crawler and for everyone are different
-decisions.
+decisions. The AI-crawler half of `robots.txt` — `Content-Signal`, and whether
+the three documents are readable to a crawler — is described in
+`llm-visibility.md`.
 
 ## XML sitemap
 

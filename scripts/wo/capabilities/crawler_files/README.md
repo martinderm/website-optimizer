@@ -7,7 +7,7 @@ The documents a site publishes about itself: `robots.txt`, the XML sitemap, and
 
 ```
 python scripts/wo.py crawler-files [--config FILE] [--strict] [--run ID] [--dry-run] [--json]
-python scripts/wo.py crawler-files --live        # fetch the three from the site
+python scripts/wo.py crawler-files --live        # fetch and probe the three at the site
 ```
 
 Add `"crawler-files"` to `[audit] capabilities` in `site.optimizer.toml`.
@@ -20,6 +20,7 @@ Add `"crawler-files"` to `[audit] capabilities` in `site.optimizer.toml`.
 | `robots.blocks_site` | critical | `Disallow: /` under `User-agent: *` |
 | `robots.blocks_asset` | warning | a `Disallow` rule cuts off CSS, JS, images, fonts or uploads |
 | `robots.sitemap_missing` | warning | `robots.txt` names no sitemap |
+| `robots.content_signal_conflict` | warning | a declared `Content-Signal` contradicts the site policy (`search=yes`, `ai-train=no`) |
 | `sitemap.missing` | warning | no sitemap was found |
 | `sitemap.unreadable` | critical | something answered, and it was not a sitemap |
 | `sitemap.empty` | critical | a sitemap that parses and lists nothing |
@@ -27,6 +28,7 @@ Add `"crawler-files"` to `[audit] capabilities` in `site.optimizer.toml`.
 | `sitemap.unsupported_url` | critical | **build only** — the sitemap lists a URL the build does not serve |
 | `llms.missing` | warning | no `llms.txt` |
 | `llms.empty` | warning | `llms.txt` contains no links |
+| `access.blocked` | critical | **live only** — a file answered 401/402/403 to the audit or a probed crawler |
 
 ## Two sources, one set of rules
 
@@ -42,6 +44,39 @@ which is how a reader can tell they were skipped instead of passing.
 
 The live path fetches the three documents, following a sitemap index to its
 children. It renders no pages and needs no browser.
+
+**A live run also asks who may read them.** Each document is requested once as
+the audit's own user-agent and once per configured AI crawler (default:
+`GPTBot`, `ClaudeBot`, `PerplexityBot`, `CCBot`, `OAI-SearchBot`, `Claude-User`,
+`Claude-SearchBot`). A 401, 402 or 403 is `access.blocked`, not
+`*.missing`: the file may be there, and a missing finding would send the reader
+to the build while the edge is the cause. Where the body names a Cloudflare
+error code, the finding carries it; 1010 is Browser Integrity Check.
+
+```toml
+[crawler_files]
+agents = ["GPTBot", "Claude-User"]          # omit for the default set
+[crawler_files.user_agents]
+GPTBot = "GPTBot/9.9"                       # only if an operator changed it
+```
+
+Only refusals are kept. A 404 for every crawler is still `*.missing`, and a
+timeout says nothing about policy. The probe shows how the edge treats the
+user-agent string; it does not use a crawler operator's verified IPs, and it
+cannot prove a dashboard setting.
+
+## Content-Signal
+
+`robots.txt` can declare `Content-Signal: search=yes, ai-train=no`, the
+mechanical half of the default policy in `references/llm-visibility.md`. The
+audit compares a declared value with that policy and reports a contradiction as
+`robots.content_signal_conflict`. `search=no` denies the indexing the site is
+trying to earn; `ai-train=yes` grants the training use the policy refuses.
+
+A missing declaration is **not** a finding: the Content Signals text says a
+signal the operator does not include neither grants nor restricts permission.
+A declaration under `User-agent: *` is the site default; one under a named
+crawler is evaluated for that crawler and can reverse the default on its own.
 
 ## No coverage claim from a sitemap that could not be read *in full*
 
@@ -68,8 +103,13 @@ so the 404 page and any `noindex` page are not in it.
 - **Whether the pages in the sitemap are the *right* pages.** `lastmod` accuracy,
   `changefreq` and `priority` are not read. Google ignores the last two, and the
   first is only as good as the generator.
-- **Whether a crawler obeys `robots.txt`.** Nothing here fetches anything as a
-  search engine would.
+- **Whether a crawler obeys `robots.txt`.** The live probe says what the server
+  answered a user-agent, not what the crawler did later.
+- **Whether a block is a Cloudflare dashboard setting.** A fetch from this
+  machine uses the user-agent string, not the operator's verified IPs, and the
+  response does not name the rule. Confirm the policy in AI Crawl Control /
+  Security Events; `references/llm-visibility.md` names the settings that
+  produce a 403.
 - **Anything about indexing itself.** `indexing.md` also covers Search Console,
   the URL-prefix rule and Bing Webmaster Tools; those need a console, not a
   fetch, and the reference says so next to the rules this capability does check.
