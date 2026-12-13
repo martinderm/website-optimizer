@@ -5,12 +5,12 @@ universe: live
 status: verified
 entity: scripts/tests/
 verified_at: 2026-12-13
-revision: cd408f40da2bbae49bbac53873f555ed89839942
+revision: 29b90147f660eef5f0a80b7cc8592983511ab98b
 ---
 
 # Qualität
 
-312 Tests, Standardbibliothek `unittest`, kein Runner nötig.
+313 Tests, Standardbibliothek `unittest`, kein Runner nötig.
 
 ## Why this shape
 Der Authoring Guide verbietet pip-Abhängigkeiten; ein Test-Runner wie pytest wäre

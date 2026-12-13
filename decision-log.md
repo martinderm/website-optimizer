@@ -1772,8 +1772,9 @@ in the reference; no rule is added in this change.
 
 **Decision:** `crawler-files` gains two rules. `access.blocked` (critical, live
 only) requests `robots.txt`, `llms.txt` and the sitemap URLs the site names
-(plus the one D37's fallback read when that differs) once with the audit's own
-user-agent and once per configured AI crawler; a 401, 402 or 403 becomes its own
+(plus the one D37's fallback read when that differs, or the conventional
+`/sitemap.xml` when it names none) once with the audit's own user-agent and once
+per configured AI crawler; a 401, 402 or 403 becomes its own
 finding, never `*.missing`, and a Cloudflare four-digit code in the body is
 named (1010 is Browser Integrity Check). `robots.content_signal_conflict`
 (warning, both sources) compares a declared `Content-Signal` with the default
@@ -1827,6 +1828,8 @@ that crawler and can reverse the default on its own.
 Cloudflare rule, and a fetch with a crawler's user-agent from this machine says
 nothing about how the same edge treats the operator's verified IPs. Only
 refusals are kept: a 404 or 200 seen only by a probed crawler is not analysed,
-so it cannot turn the audit's own 404 into content. The finding message says so;
-the reference says where to confirm it. Rendering, indexing and crawler
-obedience remain outside this capability, as before.
+so it cannot turn the audit's own 404 into content. A non-404 own failure
+(timeout, TLS error, 5xx, 429) is also still reported as `*.missing`; a separate
+"could not read" rule would be a new rule and is not part of this change. The
+finding message says so; the reference says where to confirm it. Rendering,
+indexing and crawler obedience remain outside this capability, as before.

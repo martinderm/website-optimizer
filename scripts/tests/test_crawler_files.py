@@ -518,6 +518,20 @@ class LivePathTest(unittest.TestCase):
         self.assertEqual(len(_by_rule(report, "sitemap.missing")), 1)
         self.assertEqual(_by_rule(report, "access.blocked"), [])
 
+    def test_the_conventional_sitemap_is_probed_without_a_directive(self):
+        """No Sitemap: line and nothing readable: /sitemap.xml is the candidate."""
+        files = {"/robots.txt": NO_SITEMAP_ROBOTS,
+                 "/llms.txt": SITE_FILES["/llms.txt"]}
+        server = FakeServer(files, refuse={
+            "website-optimizer": ({"/sitemap.xml"}, 403, ""),
+            "GPTBot": ({"/sitemap.xml"}, 403, "")})
+        report = self._run(server)
+        self.assertEqual(_by_rule(report, "sitemap.missing"), [])
+        blocked = _by_rule(report, "access.blocked")
+        self.assertEqual([f["subject"] for f in blocked],
+                         ["https://example.com/sitemap.xml"])
+        self.assertIn("website-optimizer (audit): 403", blocked[0]["observed"])
+
     def test_the_declared_sitemap_is_probed_when_a_fallback_is_read(self):
         """The fallback is coverage; the refusal still belongs to the named URL."""
         robots = ("User-agent: *\nAllow: /\n"

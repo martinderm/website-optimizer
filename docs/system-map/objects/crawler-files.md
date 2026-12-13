@@ -33,7 +33,8 @@ gestartet.
 **Ein Live-Lauf fragt auch, wer lesen darf** (D63). `robots.txt` und `llms.txt`
 werden einmal mit dem eigenen User-Agent und einmal je konfiguriertem KI-Crawler
 angefordert, die Sitemap unter jeder in `robots.txt` genannten URL plus der
-tatsächlich gelesenen (Default: `GPTBot`, `ClaudeBot`, `PerplexityBot`,
+tatsächlich gelesenen, ohne Angabe unter der konventionellen `/sitemap.xml`
+(Default: `GPTBot`, `ClaudeBot`, `PerplexityBot`,
 `CCBot`, `OAI-SearchBot`, `Claude-User`, `Claude-SearchBot`). 401/402/403 werden
 zu `access.blocked` statt zu `*.missing`, ein Befund nennt die betroffene URL;
 ein Cloudflare-Code im Body wird benannt, 1010 als Browser Integrity Check. Die
