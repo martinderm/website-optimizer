@@ -9,8 +9,12 @@ references:
   - https://developer.mozilla.org/en-US/docs/Web/HTML/Element/link#rel
   - https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/
   - https://developers.cloudflare.com/ai-crawl-control/reference/bots/
-last_verified: 2026-12-12
-review_due: 2027-03-12
+  - https://developers.cloudflare.com/bots/additional-configurations/managed-robots-txt/
+  - https://developers.cloudflare.com/ai-crawl-control/features/manage-ai-crawlers/
+  - https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/
+  - https://developers.cloudflare.com/bots/get-started/bot-fight-mode/
+last_verified: 2026-12-13
+review_due: 2027-03-13
 ---
 
 # AI and LLM visibility
@@ -94,6 +98,34 @@ one file.
 - Decide per site, record the decision in the site's reference file, and do not
   set and forget it.
 
+### Default policy: no training, otherwise allow
+
+Unless a site records a different, reasoned decision, this is the standard:
+
+| Behaviour | Default | Mechanism |
+|---|---|---|
+| Training | **Disallow** | `robots.txt` group per training crawler with `Disallow: /`, plus `Content-Signal: search=yes, ai-train=no` under `User-agent: *` |
+| Search | **Allow** | no restriction in `robots.txt`, no edge block |
+| Agent | **Allow** | no restriction in `robots.txt`, no edge block |
+
+1. **Training is refused by declaration, not by 403.** The `robots.txt`
+   disallow and the `ai-train=no` content signal are the opt-out; in the EU the
+   content signal is worded as an express reservation of rights under Art. 4 of
+   Directive 2019/790. An edge block (403/402) for training crawlers is **not**
+   the default.
+2. **The site's self-descriptions are readable by everyone.** `robots.txt`,
+   `sitemap.xml` and `llms.txt` answer **200 to every crawler**, including the
+   training crawlers the site disallows. A crawler that gets 403 on
+   `robots.txt` cannot read the disallow it is supposed to obey, and a 403 on
+   `llms.txt` contradicts the reason the file exists. A setup that blocks any
+   of the three for any bot is a contradiction, not a stricter variant.
+3. **A 403 edge block is an exception.** It is allowed per site only with a
+   recorded reason (for example a crawler that demonstrably ignores
+   `robots.txt`, or load), names the bots it covers, and still leaves the three
+   files above reachable (path exception in the blocking rule).
+4. **Record it.** The decision, its date and any exception go into the site's
+   reference file, not into this skill.
+
 ### The edge is a second gate: Cloudflare
 
 `robots.txt` states intent; it does not enforce it. On a domain proxied through
@@ -114,7 +146,7 @@ The starting point for a public site that wants to be found and cited:
 |---|---|---|
 | Search | Allow | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `Applebot` — and, separately, the classic `Googlebot`/`Bingbot` |
 | Agent | Allow | `ChatGPT-User`, `Claude-User`, `Perplexity-User`, `MistralAI-User`, `Meta-ExternalFetcher`, `DuckAssistBot` |
-| Training | Disallow / Block | `GPTBot`, `ClaudeBot`, `CCBot`, `Meta-ExternalAgent`, `Amazonbot`, `Bytespider`, `Google-CloudVertexBot` |
+| Training | Disallow via `robots.txt` (no edge block; Block only as a recorded exception) | `GPTBot`, `ClaudeBot`, `CCBot`, `Meta-ExternalAgent`, `Amazonbot`, `Bytespider`, `Google-CloudVertexBot` |
 
 Two distinctions matter. First, the Agent bots are the assistants that read a
 page when a person hands them the link; blocking them removes live citation even
@@ -124,24 +156,59 @@ when Search is allowed. Second, some training controls exist only as
 blocking `Google-Extended` does not block `Googlebot` or Google's search
 surfaces.
 
-Blanket-opening the edge (legacy toggle off) is not the same as an allowlist: it
-also admits the training crawlers above and unverified bots with similar
-fingerprints. Allow training bots only individually, deliberately, and recorded
-— that is a legal and commercial decision about training use, the same decision
-the `robots.txt` rules above describe.
+Letting training crawlers through the edge is not the same as permitting
+training: under the default they reach `robots.txt` and are told no there.
+Permitting training use — removing the disallow, `ai-train=yes` — is a separate
+legal and commercial decision, taken per bot, deliberately, and recorded.
+
+**Cloudflare settings that undo the default.** Each of these can turn the
+declaration above into a 403 without anyone deciding it:
+
+- **Training = Disallow with Bot Preference Sync.** Cloudflare's managed
+  `robots.txt` writes the disallows and `Content-signal: search=yes,
+  ai-train=no, use=reference` — but per its documentation the same setting
+  also *enables edge blocking* for training crawlers (mixed-use crawlers
+  excepted). Where the default must hold, either confirm with a request as the
+  training crawler that it is not blocked, or keep Training at the edge on
+  Allow and publish the disallows and content signal in the origin's own
+  `robots.txt`.
+- **Per-crawler Block in AI Crawl Control, or the legacy "Block AI bots"
+  toggle.** Both create a WAF rule that answers 403 (or 402) on every path,
+  `robots.txt`, `sitemap.xml` and `llms.txt` included.
+- **Bot Fight Mode** challenges or blocks automated traffic broadly, including
+  well-behaved crawlers, and cannot be skipped with WAF custom rules. Off for a
+  site that wants AI search and agents to reach it.
+- **Browser Integrity Check (error 1010).** Rejects requests whose
+  `User-Agent` looks like a non-browser client. On `*.pages.dev`,
+  `*.workers.dev` and custom domains of Pages projects it applies even when
+  switched off in the zone, and these blocks do not appear in Security Events.
+  A 1010 for a crawler or a script is this check, not the AI policy.
 
 Do not copy a bot list into a site record and forget it. Cloudflare's bot
 reference and Radar directory are the living lists; category assignments move
 (a bot can be reclassified between Search, Agent and Training). Link to them
 rather than restating them.
 
-**Not measured by** `crawler-files`. That capability reads `robots.txt`,
-`sitemap.xml` and `llms.txt`; it cannot prove a dashboard setting, and a fetch
-made with this tool's own user-agent says nothing about how the edge treats
-`GPTBot`. Verify the edge policy in Cloudflare's AI Crawl Control / Security
-Events (blocked requests for the allowed categories are the tell), and hand the
-change itself to the hosting skill — this skill advises, it does not configure
-Cloudflare.
+**Measured by** `crawler-files`, within limits. `robots.content_signal_conflict`
+reads `Content-Signal` and reports a declared value that contradicts the policy
+above: `search=no` denies the indexing the site is trying to earn, and
+`ai-train=yes` grants the training use the policy refuses. A missing declaration
+is not a finding — the Content Signals text says a signal the operator does not
+include neither grants nor restricts permission. In a live run, `access.blocked`
+requests `robots.txt`, the sitemap and `llms.txt` as the audit's own user-agent
+and as a configurable set of AI crawlers (default: `GPTBot`, `ClaudeBot`,
+`PerplexityBot`, `CCBot`, `OAI-SearchBot`, `Claude-User`, `Claude-SearchBot`)
+and reports a 401/402/403 as a refusal rather than as `*.missing`; a Cloudflare
+four-digit code in the body is named, with 1010 identified as Browser Integrity
+Check.
+
+**What it still cannot prove.** A dashboard setting. A fetch made with a
+crawler's user-agent from this machine shows how the edge treats that
+user-agent, not how it treats the operator's verified IPs, and the response does
+not name the rule that produced it. Verify the edge policy in Cloudflare's AI
+Crawl Control / Security Events (blocked requests for the allowed categories are
+the tell), and hand the change itself to the hosting skill — this skill advises,
+it does not configure Cloudflare.
 
 ## Writing content that extracts well
 
@@ -222,8 +289,11 @@ content the page does not show is a violation.
 - [ ] Blockquote summary answers who and what within two sentences
 - [ ] `## Optional` holds only genuinely secondary resources
 - [ ] Links match the current live domain; no staging URLs
-- [ ] AI crawler policy decided and recorded for the site
-- [ ] Where the domain sits behind Cloudflare: edge Search/Agent/Training policy matches the `robots.txt` intent (Search/Agent allow, Training disallow unless explicitly opted in), verified in AI Crawl Control / Security Events
+- [ ] AI crawler policy decided and recorded for the site (default: Training disallowed via `robots.txt` + `ai-train=no`, Search and Agent allowed)
+- [ ] `Content-Signal` matches that policy (default: `search=yes, ai-train=no`) where one is declared
+- [ ] `robots.txt`, `sitemap.xml` and `llms.txt` answer 200 to every crawler, training crawlers included
+- [ ] No 403/402 edge block for AI crawlers unless recorded as a reasoned per-site exception
+- [ ] Where the domain sits behind Cloudflare: AI Crawl Control, Bot Preference Sync, Bot Fight Mode and Browser Integrity Check checked against the policy, verified in AI Crawl Control / Security Events and with a request per category
 - [ ] Key answers in the first paragraph after their heading
 - [ ] Headings state questions or actions
 - [ ] Passages self-contained and quotable

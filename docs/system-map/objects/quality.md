@@ -4,13 +4,13 @@ cluster: quality
 universe: live
 status: verified
 entity: scripts/tests/
-verified_at: 2026-10-15
-revision: a2dda236b34e6222be84c6068d84203f340219a8
+verified_at: 2026-12-13
+revision: 910e050554b1f17c6867a6824cc5c1612c6c3568
 ---
 
 # Qualität
 
-169 Tests, Standardbibliothek `unittest`, kein Runner nötig.
+307 Tests, Standardbibliothek `unittest`, kein Runner nötig.
 
 ## Why this shape
 Der Authoring Guide verbietet pip-Abhängigkeiten; ein Test-Runner wie pytest wäre
@@ -34,6 +34,9 @@ und vergleicht `(page, severity, message)`-Tripel; überspringbar.
 `test_config.py` — TOML-Ebenen, Fehlermeldungen, Klassifikationseskalation.
 `test_redirects.py` — Parser für alle vier Dateitypen und die Ableitung der
 Befunde, ohne Netz.
+`test_crawler_files.py` — robots.txt, Sitemap und llms.txt; der Live-Pfad läuft
+gegen einen gefälschten `_request` statt gegen das Netz, inklusive 403/1010,
+konfigurierter Crawler und `Content-Signal`.
 `test_images_schema.py` — Bildregeln und JSON-LD, plus zwei Grenztests: `alt`
 gehört `on-page`, und `schema` prüft Struktur statt Vokabular.
 

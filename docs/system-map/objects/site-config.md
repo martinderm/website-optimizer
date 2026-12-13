@@ -4,8 +4,8 @@ cluster: input
 universe: live
 status: verified
 entity: scripts/wo/config.py
-verified_at: 2026-10-15
-revision: a2dda236b34e6222be84c6068d84203f340219a8
+verified_at: 2026-12-13
+revision: 910e050554b1f17c6867a6824cc5c1612c6c3568
 ---
 
 # Site-Config
@@ -32,14 +32,19 @@ schlüsselweise gemischt), `:87` `load` (portabel zuerst, dann lokal).
 
 `SiteConfig`: `site_url`, `domain`, `static_dir`, `workspace_root`, `ignore_path`,
 `strict`, `crawl_mode`, `data_classification`, `contacted_private_surface`,
-`owner`, `retention_class`, `capabilities`, `redirects`, `crawl`. `classification`
-eskaliert einmalig auf `confidential`, wenn `contacted_private_surface` gesetzt
-ist (D19).
+`owner`, `retention_class`, `capabilities`, `redirects`, `crawl`,
+`crawler_files`. `classification` eskaliert einmalig auf `confidential`, wenn
+`contacted_private_surface` gesetzt ist (D19).
 
 Der `[crawl]`-Block wird per `crawl_settings()` validiert: `start_urls`,
 `sitemap`, `max_pages`, `timeout_seconds`, `settle_ms`, `cli_path`. Er ist
 Deklaration, **kein Schalter** — es gibt dort nichts, das einen Crawl aktiviert.
 `--live` ist ein Kommandozeilen-Argument einer Person (D26).
+
+Der `[crawler_files]`-Block wird per `_crawler_files_settings()` validiert:
+`agents` (fehlt für den Default-Satz, `[]` für nur die eigene Anfrage) und
+`user_agents` (Name → User-Agent-String). Er wird nur von
+`crawler-files --live` gelesen (D63).
 
 **Der lokale Layer greift auch bei explizitem `--config`.** Das war ein Bug: er
 wurde nur im Auto-Discovery-Zweig gemerged, wodurch genau der dokumentierte

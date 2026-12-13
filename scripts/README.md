@@ -43,6 +43,10 @@ TOML, not YAML: `tomllib` ships in the Python standard library from 3.11 and YAM
 does not. The authoring guide requires stdlib-only, so a YAML config would either
 break that rule or depend on a package that happens to be installed.
 
+`[crawler_files]` optionally names the user-agents a live `crawler-files` run
+probes: `agents` (omit for the default set, `[]` for only the audit's own
+request) and `user_agents` (name → string, for an operator that changed it).
+
 ## Layout
 
 ```
